@@ -10,6 +10,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** 5 -> "05" (dựng mốc thời gian cho tên file lưu về máy) */
 function pad2(n: number): string {
@@ -572,6 +573,21 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
       window.setTimeout(() => setCopyMsg(null), 2200);
     }
   }
+
+  // Rust đã thử chép ảnh vừa chụp vào clipboard vài giây mà không được (chương trình khác giữ
+  // clipboard) → nói ra, đừng để người dùng Ctrl+V ra thứ cũ mà không hiểu vì sao.
+  useEffect(() => {
+    let timer: number | undefined;
+    const sub = listen("clipboard-error", () => {
+      setCopyMsg("Chưa copy được ảnh — bấm Ctrl+C để copy lại");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setCopyMsg(null), 5000);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      sub.then((off) => off());
+    };
+  }, []);
 
   // Tự đồng bộ clipboard hệ thống với ảnh đã chú thích.
   // Khi chụp xong, Rust copy ảnh GỐC vào clipboard; mỗi khi thêm/sửa khung, mũi tên,

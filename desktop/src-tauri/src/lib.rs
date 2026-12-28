@@ -177,7 +177,7 @@ fn trigger_capture(app: &AppHandle) {
     if capture::region_active(app) {
         return;
     }
-    match capture::capture_primary_png_base64(image_quality(app)) {
+    match capture::capture_primary_png_base64(app) {
         Ok(data_url) => {
             let _ = app.emit("image-captured", capture::CapturedImage { data_url, region: false });
             focus_main(app);

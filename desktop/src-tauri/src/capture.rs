@@ -4,9 +4,11 @@ use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
     ExtendedColorType, ImageEncoder,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri_plugin_notification::NotificationExt;
 use xcap::Monitor;
 
 pub struct RegionState {
@@ -215,24 +217,67 @@ fn scale_to_tier(raw: Vec<u8>, w: u32, h: u32, tier: u32, src_h: u32) -> (Vec<u8
     (out.into_raw(), nw, nh)
 }
 
-fn copy_rgba_to_clipboard(raw: Vec<u8>, w: u32, h: u32) {
+// Windows chỉ cho MỘT chương trình mở clipboard tại một thời điểm. Lúc chụp mà trình duyệt, Zalo,
+// công cụ dịch… đang giữ nó thì arboard chỉ thử lại ~25ms rồi trả lỗi, nên phải tự thử tiếp.
+const CLIPBOARD_GIVE_UP: Duration = Duration::from_secs(3);
+const CLIPBOARD_RETRY_EVERY: Duration = Duration::from_millis(50);
+// Số thứ tự của lần chép mới nhất. Lần cũ còn đang chờ mà đã có ảnh mới hơn thì bỏ, nếu không
+// nó sẽ chép muộn và đè ảnh cũ lên ảnh mới.
+static CLIPBOARD_JOB: AtomicU64 = AtomicU64::new(0);
+
+// Gọi `attempt` tới khi được, hết `give_up`, hoặc `wanted` báo không cần nữa (coi như xong).
+fn retry_until<E>(
+    give_up: Duration,
+    every: Duration,
+    wanted: impl Fn() -> bool,
+    mut attempt: impl FnMut() -> Result<(), E>,
+) -> Result<(), E> {
+    let start = Instant::now();
+    while wanted() {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(e) if start.elapsed() >= give_up => return Err(e),
+            Err(_) => std::thread::sleep(every),
+        }
+    }
+    Ok(())
+}
+
+fn copy_rgba_to_clipboard(app: &AppHandle, raw: Vec<u8>, w: u32, h: u32) {
+    let job = CLIPBOARD_JOB.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
     std::thread::spawn(move || {
-        if let Ok(mut cb) = Clipboard::new() {
-            let img_data = ImageData {
-                width: w as usize,
-                height: h as usize,
-                bytes: raw.into(),
-            };
-            let _ = cb.set_image(img_data);
+        let result = retry_until(
+            CLIPBOARD_GIVE_UP,
+            CLIPBOARD_RETRY_EVERY,
+            || CLIPBOARD_JOB.load(Ordering::SeqCst) == job,
+            || {
+                Clipboard::new()?.set_image(ImageData {
+                    width: w as usize,
+                    height: h as usize,
+                    bytes: raw.as_slice().into(),
+                })
+            },
+        );
+        if let Err(e) = result {
+            // Báo cả trong app lẫn bằng thông báo Windows: lúc này người dùng thường đã chuyển
+            // sang cửa sổ khác để dán.
+            let _ = app.emit("clipboard-error", e.to_string());
+            let _ = app
+                .notification()
+                .builder()
+                .title("Chưa copy được ảnh")
+                .body("Chương trình khác đang giữ clipboard. Mở lại CaptureShare rồi bấm Ctrl+C để copy ảnh.")
+                .show();
         }
     });
 }
 
-pub fn capture_primary_png_base64(max_h: u32) -> Result<String, String> {
+pub fn capture_primary_png_base64(app: &AppHandle) -> Result<String, String> {
     let (raw, w, h) = capture_primary_raw()?;
     // Đổi cỡ TRƯỚC khi chép clipboard để ảnh dán ra ngoài giống hệt ảnh trong app.
-    let (raw, w, h) = scale_to_tier(raw, w, h, max_h, h);
-    copy_rgba_to_clipboard(raw.clone(), w, h);
+    let (raw, w, h) = scale_to_tier(raw, w, h, crate::image_quality(app), h);
+    copy_rgba_to_clipboard(app, raw.clone(), w, h);
     rgba_to_data_url(&raw, w, h)
 }
 
@@ -270,7 +315,7 @@ pub fn virtual_desktop_size() -> Option<(u32, u32)> {
 
 #[tauri::command]
 pub fn capture_screen(app: AppHandle) -> Result<String, String> {
-    capture_primary_png_base64(crate::image_quality(&app))
+    capture_primary_png_base64(&app)
 }
 
 // Ẩn main window, chờ 150ms để nó biến khỏi màn hình, mở overlay chọn vùng.
@@ -396,7 +441,7 @@ pub fn confirm_region_capture(
         // toàn màn hình.
         let src_h = primary_size().map_or(full_h, |(_, h)| h);
         let (cropped, cw, ch) = scale_to_tier(cropped, cw, ch, crate::image_quality(&app), src_h);
-        copy_rgba_to_clipboard(cropped.clone(), cw, ch);
+        copy_rgba_to_clipboard(&app, cropped.clone(), cw, ch);
         rgba_to_data_url(&cropped, cw, ch)
     })();
 
@@ -479,6 +524,41 @@ fn to_virtual_crop(fx: f64, fy: f64, fw: f64, fh: f64) -> Result<crate::record::
         sw: (fw * vw).round().max(1.0) as u32,
         sh: (fh * vh).round().max(1.0) as u32,
     })
+}
+
+#[cfg(test)]
+mod clipboard_retry_tests {
+    use super::retry_until;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    const EVERY: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn clipboard_ban_mot_luc_thi_thu_lai_cho_toi_khi_duoc() {
+        let tries = Cell::new(0);
+        let r = retry_until(Duration::from_secs(5), EVERY, || true, || {
+            tries.set(tries.get() + 1);
+            if tries.get() < 4 { Err("bận") } else { Ok(()) }
+        });
+        assert_eq!((r, tries.get()), (Ok(()), 4));
+    }
+
+    #[test]
+    fn ban_mai_thi_bao_loi_chu_khong_im_lang() {
+        let r = retry_until(Duration::from_millis(20), EVERY, || true, || Err("bận"));
+        assert_eq!(r, Err("bận"));
+    }
+
+    #[test]
+    fn co_anh_moi_hon_thi_thoi_khong_chep_nua() {
+        let tries = Cell::new(0);
+        let r = retry_until(Duration::from_secs(5), EVERY, || tries.get() < 2, || {
+            tries.set(tries.get() + 1);
+            Err("bận")
+        });
+        assert_eq!((r, tries.get()), (Ok(()), 2));
+    }
 }
 
 #[cfg(test)]
