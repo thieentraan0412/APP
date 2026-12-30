@@ -7,7 +7,7 @@ import jsQR from "jsqr";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { EditorScreen } from "./screens/EditorScreen";
 import { LibraryScreen } from "./screens/LibraryScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
+import { SettingsScreen, type SettingsSection } from "./screens/SettingsScreen";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { ProgressModal } from "./components/ProgressModal";
 import { UsageScreen } from "./screens/UsageScreen";
@@ -34,6 +34,12 @@ import {
   putArchiveStore,
   deleteArchiveStore,
   getDailyUsage,
+  getServerSettings,
+  getAiUsage,
+  errorText,
+  isStorageFull,
+  type ServerSettings,
+  type AiUsage,
   type DailyUsageReport,
   type LibraryItem,
   type UsageStats,
@@ -64,6 +70,7 @@ import { ImagePreview } from "./components/ImagePreview";
 import { BugForm } from "./components/BugForm";
 import { BugsScreen } from "./screens/BugsScreen";
 import { useBugSheet, rowsToTsv, columnName, DEFAULT_BUG_COLUMNS, type BugColumn, type BugRow } from "./lib/bugsheet";
+import { useAiPrefs, nearlyOut } from "./lib/ai";
 import "./App.css";
 
 type Screen = "home" | "editor" | "result" | "library" | "settings" | "usage" | "data" | "bugs";
@@ -85,11 +92,25 @@ const USAGE_LIMITS = {
   d1DatabaseBytes: 500 * 1000 ** 2,
 };
 
-function checkUsageWarnings(stats: UsageStats): string[] {
+/** Ảnh tải lên không được: giữ lại đủ thứ để thử lại hoặc lưu vào máy. */
+interface UnsavedImage {
+  flattened: Blob;
+  original: Blob;
+  annotations: Annotations;
+  title: string;
+  /** Có = đang sửa mục đã đăng (PATCH); null = tạo mới. */
+  editId: string | null;
+}
+
+function checkUsageWarnings(stats: UsageStats, r2Cap: number | null): string[] {
   const warns: string[] = [];
   const r2Pct = stats.r2.bytes / USAGE_LIMITS.r2StorageBytes;
   const d1Pct = stats.d1.bytes / USAGE_LIMITS.d1DatabaseBytes;
-  if (r2Pct >= 0.9) warns.push(`R2 Storage đạt ${(r2Pct * 100).toFixed(0)}% (giới hạn 10 GB)`);
+  // Có mức trần tự đặt thì nó chạm trước 10 GB của Cloudflare, và chạm là ngừng nhận ảnh / video.
+  if (r2Cap !== null) {
+    const capPct = stats.r2.bytes / r2Cap;
+    if (capPct >= 0.9) warns.push(`Kho đạt ${(capPct * 100).toFixed(0)}% giới hạn bạn đặt (${(r2Cap / 1e9).toLocaleString("vi-VN")} GB)`);
+  } else if (r2Pct >= 0.9) warns.push(`R2 Storage đạt ${(r2Pct * 100).toFixed(0)}% (giới hạn 10 GB)`);
   if (d1Pct >= 0.9) warns.push(`D1 Database đạt ${(d1Pct * 100).toFixed(0)}% (giới hạn 500 MB)`);
   return warns;
 }
@@ -341,6 +362,9 @@ function App() {
   const [link, setLink] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Kho đầy (Worker từ chối) → đưa thêm lối dọn dữ liệu / tăng giới hạn. */
+  const [storageFull, setStorageFull] = useState(false);
+  const [unsavedImage, setUnsavedImage] = useState<UnsavedImage | null>(null);
 
   // Cắt video (trim) trước khi lưu
   const [videoDuration, setVideoDuration] = useState(0);
@@ -357,6 +381,14 @@ function App() {
 
   // Các cột bug + dòng đã nhập cho từng ảnh / video, để dán sang Excel
   const bugs = useBugSheet(showToast);
+
+  // AI viết lại + mức trần dùng chung
+  const [aiPrefs, setAiPrefs] = useAiPrefs();
+  const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
+  const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null);
+  const [serverSettingsLoading, setServerSettingsLoading] = useState(false);
+  const [focusR2Limit, setFocusR2Limit] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("keys");
 
   const screenRef = useRef<Screen>("library");
   useEffect(() => { screenRef.current = screen; }, [screen]);
@@ -645,6 +677,8 @@ function App() {
   function resetResult() {
     setLink(null);
     setUploadError(null);
+    setStorageFull(false);
+    setUnsavedImage(null);
     setCopied(false);
     setPreview(null);
     setResultId(null);
@@ -778,19 +812,28 @@ function App() {
     annotations: Annotations,
     title: string
   ) {
+    await saveImage({ flattened, original, annotations, title, editId });
+  }
+
+  async function saveImage(img: UnsavedImage) {
+    const { flattened, original, annotations, title } = img;
     // Đang sửa một mục đã có → cập nhật (PATCH)
-    if (editId) {
+    if (img.editId) {
+      setUploading(true);
       try {
-        await updateItem(editId, flattened, annotations, title);
-        bumpImgVersion(editId); // ép thumbnail tải lại ảnh mới (qua cache)
+        await updateItem(img.editId, flattened, annotations, title);
+        bumpImgVersion(img.editId); // ép thumbnail tải lại ảnh mới (qua cache)
         showToast("Đã cập nhật");
         setEditId(null);
         setInitialAnnotations(null);
+        setUnsavedImage(null);
         await openLibrary();
       } catch (err) {
         setScreen("result");
         resetResult();
-        setUploadError(String(err));
+        showUnsavedImage(img, err);
+      } finally {
+        setUploading(false);
       }
       return;
     }
@@ -811,10 +854,56 @@ function App() {
         setCopied(true);
       } catch {}
     } catch (err) {
-      setUploadError(String(err));
+      showUnsavedImage(img, err);
     } finally {
       setUploading(false);
     }
+  }
+
+  function showUnsavedImage(img: UnsavedImage, err: unknown) {
+    setPreviewType("image");
+    setPreview(URL.createObjectURL(img.flattened));
+    setUnsavedImage(img);
+    showSaveError(err);
+  }
+
+  function showSaveError(err: unknown) {
+    setUploadError(errorText(err));
+    const full = isStorageFull(err);
+    setStorageFull(full);
+    if (full) loadServerSettings(); // biết có được mời "Tăng giới hạn" hay không
+  }
+
+  async function saveUnsavedImageLocal() {
+    if (!unsavedImage) return;
+    try {
+      const bmp = await createImageBitmap(unsavedImage.flattened);
+      const canvas = document.createElement("canvas");
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      canvas.getContext("2d")!.drawImage(bmp, 0, 0);
+      const name = unsavedImage.title.replace(/[<>:"/\\|?*]/g, "-").trim().slice(0, 60) || "anh-chup";
+      const dst = await saveDialog({ defaultPath: `${name}.png`, filters: [{ name: "Ảnh PNG", extensions: ["png"] }] });
+      if (!dst) return;
+      await invoke("save_image_to_path", { dataUrl: canvas.toDataURL("image/png"), dst });
+      showToast("Đã lưu vào máy tính");
+    } catch (err) {
+      showToast("Lưu thất bại: " + String(err));
+    }
+  }
+
+  // Ảnh / video chưa lên được server: đi dọn dữ liệu hay sang màn khác thì vẫn giữ, có thanh nhắc
+  // để quay lại lưu. Chỉ mất khi người dùng bấm bỏ.
+  const hasUnsaved = unsavedImage !== null || (storageFull && videoPendingReady);
+
+  async function discardUnsaved() {
+    const what = previewType === "video" ? "video" : "ảnh";
+    if (!(await askConfirm(`Bỏ ${what} chưa lưu này? Không thể hoàn tác.`, { confirmLabel: `Bỏ ${what}` }))) return;
+    const pending = videoPendingRef.current;
+    videoPendingRef.current = null;
+    if (pending) invoke("remove_temp", { path: pending.path }).catch(() => {});
+    resetResult();
+    setScreen((s) => (s === "result" ? "library" : s));
   }
 
   async function handleVideoReady(path: string, edit?: { id: string; title: string }) {
@@ -912,6 +1001,7 @@ function App() {
       return;
     }
     setVideoPendingReady(false);
+    setUploadError(null);
     setUploading(true);
     try {
       if (videoTrimmed) {
@@ -926,7 +1016,7 @@ function App() {
       setVideoEditId(null);
       await openLibrary();
     } catch (err) {
-      setUploadError(String(err));
+      showSaveError(err);
       // Giữ nguyên video đã cắt để thử lại, không bắt người dùng cắt lại từ đầu
       videoPendingRef.current = { blob, path };
       setVideoPendingReady(true);
@@ -940,6 +1030,7 @@ function App() {
     const { blob, path } = videoPendingRef.current;
     const titleToSave = videoTitle.trim();
     setVideoPendingReady(false);
+    setUploadError(null);
     setUploading(true);
     try {
       const { id, url } = await uploadVideo(blob);
@@ -956,7 +1047,7 @@ function App() {
         setCopied(true);
       } catch {}
     } catch (err) {
-      setUploadError(String(err));
+      showSaveError(err);
       // Khôi phục trạng thái pending nếu upload lỗi
       videoPendingRef.current = { blob, path };
       setVideoPendingReady(true);
@@ -1364,13 +1455,15 @@ function App() {
     try {
       // Hai nguồn độc lập: getUsageStats quét dung lượng thật, getDailyUsage đọc sổ đếm
       // request/thao tác. Chạy song song để bấm "Làm mới" một phát là cả trang tươi lại.
-      const [stats, daily] = await Promise.all([
+      const [stats, daily, settings] = await Promise.all([
         getUsageStats(),
         getDailyUsage(30).catch(() => null), // sổ đếm hỏng không được làm chết cả trang
+        loadServerSettings(),
+        loadAiUsage(),
       ]);
       setUsageStats(stats);
       setDailyUsage(daily);
-      const warns = checkUsageWarnings(stats);
+      const warns = checkUsageWarnings(stats, settings?.values.r2Bytes ?? null);
       setUsageWarnings(warns);
       if (warns.length > 0) setWarnDismissed(false);
     } catch {
@@ -1378,6 +1471,27 @@ function App() {
     } finally {
       if (!silent) setUsageLoading(false);
     }
+  }
+
+  // Hai hàm này không báo lỗi ra ngoài: máy chủ đời cũ chưa có thì chỗ hiện tự nói "chưa đọc được".
+  async function loadServerSettings(): Promise<ServerSettings | null> {
+    setServerSettingsLoading(true);
+    const s = await getServerSettings().catch(() => null);
+    if (s) setServerSettings(s);
+    setServerSettingsLoading(false);
+    return s;
+  }
+  async function loadAiUsage() {
+    const u = await getAiUsage().catch(() => null);
+    setAiUsage(u);
+  }
+
+  function openSettings(focusLimit = false, section: SettingsSection = focusLimit ? "ai" : "keys") {
+    setFocusR2Limit(focusLimit);
+    setSettingsSection(section);
+    setScreen("settings");
+    loadServerSettings();
+    loadAiUsage();
   }
 
   async function openUsage() {
@@ -1572,11 +1686,13 @@ function App() {
 
   function backHome() {
     // Xoá file video tạm nếu user bỏ qua không lưu
-    if (videoPendingRef.current) {
-      invoke("remove_temp", { path: videoPendingRef.current.path }).catch(() => {});
-      videoPendingRef.current = null;
+    if (!hasUnsaved) {
+      if (videoPendingRef.current) {
+        invoke("remove_temp", { path: videoPendingRef.current.path }).catch(() => {});
+        videoPendingRef.current = null;
+      }
+      setVideoPendingReady(false);
     }
-    setVideoPendingReady(false);
     setImage(null);
     setEditId(null);
     setInitialAnnotations(null);
@@ -1590,6 +1706,8 @@ function App() {
     setLibItems([]);
     setUsageStats(null);
     setUsageWarnings([]);
+    setAiUsage(null);
+    setServerSettings(null);
     setStorage(null);
     setOrphan(null);
     setScreen("library");
@@ -1789,11 +1907,18 @@ function App() {
           onBugs={() => setScreen("bugs")}
           onData={openData}
           onUsage={openUsage}
-          onSettings={() => setScreen("settings")}
+          onSettings={() => openSettings()}
           recording={recording}
           usageWarnings={usageWarnings}
         />
         <div style={{ flex: 1, overflow: "hidden", display: "flex", flexDirection: "column" }}>
+          {hasUnsaved && (
+            <div className="unsaved-bar" role="status">
+              <span>Có {previewType === "video" ? "video" : "ảnh"} chưa lưu lên server</span>
+              <button className="primary" onClick={() => setScreen("result")}>Quay lại để lưu</button>
+              <button onClick={discardUnsaved}>Bỏ</button>
+            </div>
+          )}
           {/* Banner cảnh báo giới hạn Cloudflare */}
           {usageWarnings.length > 0 && !warnDismissed && screen !== "usage" && (
             <div style={{
@@ -1802,7 +1927,7 @@ function App() {
             }}>
               <span style={{ fontSize: 16, lineHeight: 1.4 }}>⚠️</span>
               <div style={{ flex: 1 }}>
-                <span style={{ fontWeight: 700, fontSize: 13, color: "#c2410c" }}>Sắp đạt giới hạn Cloudflare miễn phí — </span>
+                <span style={{ fontWeight: 700, fontSize: 13, color: "#c2410c" }}>Sắp đạt giới hạn — </span>
                 <span style={{ fontSize: 12.5, color: "#9a3412" }}>{usageWarnings.join(" · ")}</span>
               </div>
               <button
@@ -1843,6 +1968,8 @@ function App() {
             <UsageScreen
               stats={usageStats}
               daily={dailyUsage}
+              ai={aiUsage}
+              r2Cap={serverSettings?.values.r2Bytes ?? null}
               loading={usageLoading}
               onRefresh={openUsage}
             />
@@ -1877,7 +2004,7 @@ function App() {
               onCopy={copyBugRows}
               onDelete={deleteBugRow}
               onOpen={(u) => openUrl(u)}
-              onConfigure={() => setScreen("settings")}
+              onConfigure={() => openSettings(false, "bugs")}
             />
           )}
           {screen === "settings" && (
@@ -1896,6 +2023,16 @@ function App() {
               onBugColumnsChange={bugs.setColumns}
               onRemoveBugColumn={removeBugColumn}
               onResetBugColumns={resetBugColumns}
+              aiPrefs={aiPrefs}
+              onAiPrefsChange={setAiPrefs}
+              aiUsage={aiUsage}
+              serverSettings={serverSettings}
+              serverSettingsLoading={serverSettingsLoading}
+              onReloadServerSettings={() => { loadServerSettings(); loadAiUsage(); }}
+              onServerSettingsSaved={setServerSettings}
+              section={settingsSection}
+              onSectionChange={setSettingsSection}
+              focusR2Limit={focusR2Limit}
               onBack={backHome}
               onCheckUpdate={manualCheckUpdate}
               updateChecking={updateChecking}
@@ -1950,7 +2087,7 @@ function App() {
               <button className="primary" onClick={saveVideo}>💾 Lưu lên server</button>
             )}
             <button onClick={saveVideoLocal}>💻 Lưu vào máy</button>
-            <button style={{ color: "#dc2626", borderColor: "#fca5a5" }} onClick={backHome}>🗑 Huỷ</button>
+            <button style={{ color: "#dc2626", borderColor: "#fca5a5" }} onClick={hasUnsaved ? discardUnsaved : backHome}>🗑 Huỷ</button>
           </div>
         )}
 
@@ -2052,14 +2189,30 @@ function App() {
             key={resultId}
             columns={bugs.columns}
             values={bugs.formValues(resultId)}
+            rows={bugs.rows}
             link={link}
             copied={bugs.formRow(resultId, link).copiedAt !== null}
             onEdit={(colId, value) => bugs.editForm(resultId, link, colId, value)}
             onCopy={() => copyBugRows([bugs.formRow(resultId, link)])}
+            onApply={(cells) => bugs.editFormCells(resultId, link, cells)}
+            ai={aiPrefs.enabled ? { gemini: aiPrefs.gemini, fill: aiPrefs.fill, nearlyOut: aiUsage !== null && nearlyOut(aiUsage, aiPrefs) } : null}
+            onAiUsed={loadAiUsage}
           />
         )}
         {uploading && <p className="hint">Đang tải {previewType === "video" ? "video" : "ảnh"} lên Cloudflare R2…</p>}
-        {uploadError && <p className="error">Lỗi: {uploadError}</p>}
+        {uploadError && !hasUnsaved && <p className="error">Lỗi: {uploadError}</p>}
+        {uploadError && hasUnsaved && !uploading && (
+          <div className="save-failed" role="alert">
+            <p><b>Chưa lưu được.</b> {uploadError}. {previewType === "video" ? "Video" : "Ảnh"} vẫn còn ở đây.</p>
+            <div className="ai-actions">
+              {unsavedImage && <button className="primary" onClick={() => saveImage(unsavedImage)}>Lưu lại lên server</button>}
+              {unsavedImage && <button onClick={saveUnsavedImageLocal}>Lưu vào máy</button>}
+              {storageFull && <button onClick={openData}>Dọn dữ liệu cũ</button>}
+              {storageFull && serverSettings?.canEdit && <button onClick={() => openSettings(true)}>Tăng giới hạn</button>}
+              {unsavedImage && <button onClick={discardUnsaved}>Bỏ ảnh</button>}
+            </div>
+          </div>
+        )}
 
         {preview && previewType === "video" && (
           <div className="preview">

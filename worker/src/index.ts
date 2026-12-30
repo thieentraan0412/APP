@@ -17,11 +17,27 @@
 //   GET    /api/items/:id        chi tiết (kèm annotations)
 //   PATCH  /api/items/:id        sửa: thay ảnh đã gộp + annotations
 //   DELETE /api/items/:id        xoá: xoá file R2 + bản ghi D1
+//   GET    /api/settings         các mức trần dùng chung + dung lượng R2 đang dùng
+//   PATCH  /api/settings         sửa mức trần (CHỈ chủ hệ thống, phải đăng nhập)
+//   POST   /api/ai/rewrite       AI viết lại nội dung bug (phải đăng nhập)
+//   GET    /api/ai/usage         thống kê lượt gọi / token AI (phải đăng nhập)
+
+import { rewrite, usageReport } from "./ai";
+import {
+  LIMIT_RANGES, R2_CHECKED_KEY, R2_EXTRA_KEY,
+  isOwner, limitsFrom, parseLimits, quotaFrom, readSettings, storageFullBody, storageUsed, writeSettings,
+  type StorageQuota,
+} from "./settings";
 
 export interface Env {
   BUCKET: R2Bucket;
   DB: D1Database;
   API_KEY: string;
+  AI: Ai;
+  /** Secret. Chưa đặt thì AI chỉ dùng Cloudflare. */
+  GEMINI_API_KEY?: string;
+  /** Secret: email chủ hệ thống, cách nhau bằng dấu phẩy. Chưa đặt thì không ai sửa được mức trần. */
+  OWNER_EMAILS?: string;
 }
 
 
@@ -313,6 +329,7 @@ function idFromKey(key: string): string | null {
 interface R2ItemScan {
   perId: Map<string, { bytes: number; keys: string[]; uploadedAt: number }>;
   objectCount: number;
+  totalBytes: number;
   listOperations: number;
 }
 
@@ -320,6 +337,7 @@ interface R2ItemScan {
 async function scanR2ByItem(bucket: R2Bucket): Promise<R2ItemScan> {
   const perId = new Map<string, { bytes: number; keys: string[]; uploadedAt: number }>();
   let objectCount = 0;
+  let totalBytes = 0;
   let listOperations = 0;
   let cursor: string | undefined;
 
@@ -328,6 +346,7 @@ async function scanR2ByItem(bucket: R2Bucket): Promise<R2ItemScan> {
     listOperations += 1;
     for (const object of page.objects) {
       objectCount += 1;
+      totalBytes += object.size;
       const id = idFromKey(object.key);
       if (!id) continue; // object ngoài items/ — không đụng tới
       const uploadedAt = object.uploaded ? object.uploaded.getTime() : 0;
@@ -343,7 +362,75 @@ async function scanR2ByItem(bucket: R2Bucket): Promise<R2ItemScan> {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
-  return { perId, objectCount, listOperations };
+  return { perId, objectCount, totalBytes, listOperations };
+}
+
+/**
+ * Đối chiếu D1 với R2: điền lại items.bytes cho đúng, tìm file rác, và ghi lại phần dung lượng
+ * mà D1 không biết tới để mức trần R2 tính cả phần đó.
+ */
+async function reconcileStorage(env: Env, meter: Meter) {
+  // Quét R2 TRƯỚC rồi mới đọc D1: mục đang tải lên dở (đã có dòng D1, file vừa ghi xong) sẽ
+  // không bị nhìn nhầm thành file rác và tính hai lần.
+  const scan = await scanR2ByItem(env.BUCKET);
+  meter.classA += scan.listOperations;
+  const dbRes = await env.DB.prepare("SELECT id, bytes FROM items").all<{ id: string; bytes: number | null }>();
+  const rows = dbRes.results || [];
+  const knownIds = new Set(rows.map((r) => r.id));
+
+  // Chỉ ghi lại những bản ghi lệch/chưa có → lần sync sau gần như không tốn write.
+  const updates: { id: string; bytes: number }[] = [];
+  let missingFiles = 0;
+  let knownBytes = 0;
+  for (const row of rows) {
+    const real = scan.perId.get(row.id);
+    if (!real) {
+      missingFiles += 1; // bản ghi D1 còn nhưng file R2 đã mất
+      continue;
+    }
+    knownBytes += real.bytes;
+    if (row.bytes !== real.bytes) updates.push({ id: row.id, bytes: real.bytes });
+  }
+  for (const group of chunk(updates, 50)) {
+    await env.DB.batch(
+      group.map((u) =>
+        env.DB.prepare("UPDATE items SET bytes = ? WHERE id = ?").bind(u.bytes, u.id)
+      )
+    );
+  }
+
+  // File rác: có trên R2 nhưng không còn bản ghi D1 (xoá hụt trước đây). Bỏ qua file
+  // vừa tải lên dưới 1 giờ để không đụng vào upload đang dở giữa chừng.
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  let orphanCount = 0;
+  let orphanBytes = 0;
+  for (const [id, info] of scan.perId) {
+    if (knownIds.has(id) || info.uploadedAt > cutoff) continue;
+    orphanCount += info.keys.length;
+    orphanBytes += info.bytes;
+  }
+
+  await writeSettings(env, {
+    [R2_EXTRA_KEY]: Math.max(0, scan.totalBytes - knownBytes),
+    [R2_CHECKED_KEY]: Date.now(),
+  });
+  return { scan, updated: updates.length, missingFiles, orphan: { count: orphanCount, bytes: orphanBytes } };
+}
+
+/** Mức trần R2 hiện hành. Chưa đối chiếu lần nào thì làm ngay; quá một ngày thì làm ngầm. */
+async function currentQuota(env: Env, meter: Meter, ctx: ExecutionContext): Promise<StorageQuota> {
+  await ensureBytesColumn(env);
+  let settings = await readSettings(env);
+  const checkedAt = Number(settings.get(R2_CHECKED_KEY) ?? 0);
+  if (!checkedAt) {
+    await reconcileStorage(env, meter);
+    settings = await readSettings(env);
+  } else if (Date.now() - checkedAt > 24 * 60 * 60 * 1000) {
+    await writeSettings(env, { [R2_CHECKED_KEY]: Date.now() }); // các request cùng lúc khỏi quét trùng
+    const own: Meter = { requests: 0, classA: 0, classB: 0, rowsWritten: 0 };
+    ctx.waitUntil(reconcileStorage(env, own).then(() => flushMeter(env, own)).catch(() => {}));
+  }
+  return quotaFrom(settings);
 }
 
 function chunk<T>(arr: T[], size: number): T[][] {
@@ -439,7 +526,7 @@ interface ItemRow {
 }
 
 const routes = {
-  async handle(req: Request, env: Env, meter: Meter): Promise<Response> {
+  async handle(req: Request, env: Env, meter: Meter, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
 
@@ -633,6 +720,51 @@ const routes = {
           updatedAt: r.updated_at,
         })),
       });
+    }
+
+    // ---------- Mức trần dùng chung ----------
+    if (path === "/api/settings" && (req.method === "GET" || req.method === "PATCH")) {
+      if (!(await authed(req, env))) return json({ error: "Không có quyền" }, 401);
+      // Quyền SỬA chỉ xét theo phiên đăng nhập. x-api-key nằm trong mọi bản app nên không đủ
+      // để chứng minh là chủ; mà ai cũng tự đăng ký được tài khoản nên đăng nhập cũng chưa đủ.
+      const user = await getSessionUser(req, env);
+      const canEdit = !!user && isOwner(env, user.email);
+      if (req.method === "PATCH") {
+        if (!canEdit) return json({ error: "Chỉ chủ hệ thống đổi được giới hạn", code: "not_owner" }, 403);
+        const parsed = parseLimits(await req.json().catch(() => null));
+        if ("invalid" in parsed) {
+          return json({ error: "Giá trị ngoài khoảng cho phép", code: "out_of_range", field: parsed.invalid }, 400);
+        }
+        if (Object.keys(parsed.values).length > 0) await writeSettings(env, { ...parsed.values });
+      }
+      const quota = await currentQuota(env, meter, ctx);
+      return json({
+        values: limitsFrom(await readSettings(env)),
+        ranges: LIMIT_RANGES,
+        r2Used: await storageUsed(env, quota),
+        canEdit,
+      });
+    }
+
+    // ---------- AI viết lại nội dung bug ----------
+    if (path === "/api/ai/rewrite" && req.method === "POST") {
+      const user = await getSessionUser(req, env);
+      if (!user) return json({ error: "Cần đăng nhập lại để dùng AI", code: "unauthorized" }, 401);
+      const body = await req.json().catch(() => null);
+      const work = rewrite(env, user.id, body);
+      // Người dùng bấm Huỷ giữa chừng thì vẫn phải chạy nốt để trả chỗ đã giữ trong sổ đếm.
+      ctx.waitUntil(work.catch(() => {}));
+      try {
+        const r = await work;
+        return json(r.body, r.status);
+      } catch {
+        return json({ error: "AI chưa viết lại được, hãy thử lại", code: "ai_failed" }, 502);
+      }
+    }
+    if (path === "/api/ai/usage" && req.method === "GET") {
+      const user = await getSessionUser(req, env);
+      if (!user) return json({ error: "Cần đăng nhập lại", code: "unauthorized" }, 401);
+      return json(await usageReport(env, user.id));
     }
 
     // ---------- Sổ kho lưu trữ dưới máy ----------
@@ -1002,50 +1134,13 @@ const routes = {
     if (req.method === "POST" && path === "/api/storage/sync") {
       if (!(await authed(req, env))) return json({ error: "Không có quyền" }, 401);
       await ensureBytesColumn(env);
-
-      const [dbRes, scan] = await Promise.all([
-        env.DB.prepare("SELECT id, bytes FROM items").all<{ id: string; bytes: number | null }>(),
-        scanR2ByItem(env.BUCKET),
-      ]);
-      const rows = dbRes.results || [];
-      const knownIds = new Set(rows.map((r) => r.id));
-
-      // Chỉ ghi lại những bản ghi lệch/chưa có → lần sync sau gần như không tốn write.
-      const updates: { id: string; bytes: number }[] = [];
-      let missingFiles = 0;
-      for (const row of rows) {
-        const real = scan.perId.get(row.id);
-        if (!real) {
-          missingFiles += 1; // bản ghi D1 còn nhưng file R2 đã mất
-          continue;
-        }
-        if (row.bytes !== real.bytes) updates.push({ id: row.id, bytes: real.bytes });
-      }
-      for (const group of chunk(updates, 50)) {
-        await env.DB.batch(
-          group.map((u) =>
-            env.DB.prepare("UPDATE items SET bytes = ? WHERE id = ?").bind(u.bytes, u.id)
-          )
-        );
-      }
-
-      // File rác: có trên R2 nhưng không còn bản ghi D1 (xoá hụt trước đây). Bỏ qua file
-      // vừa tải lên dưới 1 giờ để không đụng vào upload đang dở giữa chừng.
-      const cutoff = Date.now() - 60 * 60 * 1000;
-      let orphanCount = 0;
-      let orphanBytes = 0;
-      for (const [id, info] of scan.perId) {
-        if (knownIds.has(id) || info.uploadedAt > cutoff) continue;
-        orphanCount += info.keys.length;
-        orphanBytes += info.bytes;
-      }
-
+      const r = await reconcileStorage(env, meter);
       return json({
-        updated: updates.length,
-        missingFiles,
-        scannedObjects: scan.objectCount,
-        listOperations: scan.listOperations,
-        orphan: { count: orphanCount, bytes: orphanBytes },
+        updated: r.updated,
+        missingFiles: r.missingFiles,
+        scannedObjects: r.scan.objectCount,
+        listOperations: r.scan.listOperations,
+        orphan: r.orphan,
       });
     }
 
@@ -1077,6 +1172,7 @@ const routes = {
           bytesFreed += info.bytes;
         }
         await deleteR2Keys(env.BUCKET, keys);
+        await reconcileStorage(env, meter); // chỗ vừa giải phóng phải dùng lại được ngay
         return json({ deleted: 0, bytesFreed, orphansDeleted: keys.length, hasMore: false });
       }
 
@@ -1172,10 +1268,14 @@ const routes = {
         // ON CONFLICT DO NOTHING không đổi dòng nào (changes = 0) và ta chưa hề đụng vào
         // file của họ. Làm ngược lại (ghi R2 trước) sẽ ghi đè im lặng nội dung mục cũ:
         // link cũ vẫn mở được nhưng ra nội dung khác, hỏng dữ liệu mà không ai hay.
+        // Điều kiện dung lượng nằm ngay trong câu INSERT: hai lượt tải cùng lúc không thể
+        // cùng lọt qua phần chỗ trống cuối cùng.
+        const quota = await currentQuota(env, meter, ctx);
         const reserve = (candidate: string) =>
           env.DB.prepare(
             `INSERT INTO items (id, type, r2_key, r2_key_orig, mime, annotations, title, created_at, bytes)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+              WHERE (SELECT COALESCE(SUM(bytes), 0) FROM items) + ?9 + ?10 <= ?11
              ON CONFLICT(id) DO NOTHING`
           )
             .bind(
@@ -1187,7 +1287,9 @@ const routes = {
               annotations,
               title,
               createdAt,
-              bytes
+              bytes,
+              quota.extra,
+              quota.limit
             )
             .run();
 
@@ -1203,7 +1305,13 @@ const routes = {
             const candidate = makeId();
             if ((await reserve(candidate)).meta.changes === 1) id = candidate;
           }
-          if (!id) return json({ error: "Không cấp được id, thử lại" }, 503);
+          if (!id) {
+            // Không giữ được chỗ: hoặc hết dung lượng, hoặc (rất hiếm) trùng id liên tiếp.
+            if ((await storageUsed(env, quota)) + bytes > quota.limit) {
+              return json(await storageFullBody(env, quota, bytes), 507);
+            }
+            return json({ error: "Không cấp được id, thử lại" }, 503);
+          }
         }
 
         const key = `items/${id}.${ext}`;
@@ -1289,14 +1397,33 @@ const routes = {
         const sets: string[] = [];
         const binds: (string | number | null)[] = [];
         if (file) {
-          await env.BUCKET.put(row.r2_key, file.stream(), {
-            httpMetadata: { contentType: row.mime },
-          });
           // Ảnh gộp mới có kích thước khác → cập nhật lại dung lượng của mục. Ảnh gốc
           // không đổi nên chỉ cần hỏi kích thước của nó (1 Class B op cho mỗi lần sửa).
           const origSize = row.r2_key_orig ? (await env.BUCKET.head(row.r2_key_orig))?.size ?? 0 : 0;
+          const newBytes = file.size + origSize;
+          const oldBytes = row.bytes ?? ((await env.BUCKET.head(row.r2_key))?.size ?? 0) + origSize;
+          // File mới nặng hơn thì phần TĂNG THÊM phải còn chỗ. Giữ chỗ trước khi ghi đè; nhẹ
+          // hơn thì luôn cho qua, kể cả khi kho đang đầy.
+          if (newBytes > oldBytes) {
+            const quota = await currentQuota(env, meter, ctx);
+            const held = await env.DB.prepare(
+              `UPDATE items SET bytes = ?1 WHERE id = ?2
+                 AND (SELECT COALESCE(SUM(bytes), 0) FROM items WHERE id <> ?2) + ?1 + ?3 <= ?4`
+            ).bind(newBytes, id, quota.extra, quota.limit).run();
+            if (held.meta.changes !== 1) {
+              return json(await storageFullBody(env, quota, newBytes - oldBytes), 507);
+            }
+          }
+          try {
+            await env.BUCKET.put(row.r2_key, file.stream(), {
+              httpMetadata: { contentType: row.mime },
+            });
+          } catch (err) {
+            await env.DB.prepare("UPDATE items SET bytes = ? WHERE id = ?").bind(oldBytes, id).run();
+            throw err;
+          }
           sets.push("bytes = ?");
-          binds.push(file.size + origSize);
+          binds.push(newBytes);
         }
         // Chỉ cập nhật cột nào được gửi (tránh xoá nhầm)
         if (form.has("annotations")) {
@@ -1388,11 +1515,10 @@ const routes = {
 function seek(d){var v=document.getElementById('vid');if(!v)return;var t=v.currentTime+d;v.currentTime=Math.max(0,Math.min(v.duration||1e9,t));}
 document.addEventListener('keydown',function(e){if(e.key==='ArrowLeft')seek(-5);else if(e.key==='ArrowRight')seek(5);else if(e.key==='j')seek(-10);else if(e.key==='l')seek(10);});
 </script>`
-          : `<p class="hint" id="hint" style="visibility:hidden"></p>
-<img id="pic" src="${fileSrc}"/>
+          : `<img id="pic" src="${fileSrc}"/>
 <script>
 (function(){
-  var pic=document.getElementById('pic'),hint=document.getElementById('hint'),b=document.body;
+  var pic=document.getElementById('pic'),b=document.body;
   // Mặc định: cả ảnh nằm gọn trong màn hình. Bấm vào ảnh: xem đúng kích thước thật (cuộn được).
   // Chỉ ảnh phải thu nhỏ mới có gì để đổi — ảnh đã lọt màn hình thì bấm không làm gì.
   // Đo theo khung của chế độ mặc định nên kết quả không đổi khi đang ở kích thước thật.
@@ -1402,17 +1528,14 @@ document.addEventListener('keydown',function(e){if(e.key==='ArrowLeft')seek(-5);
   // Ctrl + sau đó vẫn phóng to được ảnh.
   var r=window.devicePixelRatio||1,k=r/Math.max(1,Math.floor(r));
   function shrinks(){
-    var c=parseFloat(getComputedStyle(b).getPropertyValue('--chrome'))||68;
+    var c=parseFloat(getComputedStyle(b).getPropertyValue('--chrome'))||32;
     return pic.naturalWidth/k>document.documentElement.clientWidth-32||pic.naturalHeight/k>window.innerHeight-c;
   }
   function sync(){
     // Đang thu vừa màn hình thì để CSS lo; còn lại đặt đúng bề ngang thật.
     pic.style.width=shrinks()&&!b.classList.contains('full')?'':pic.naturalWidth/k+'px';
-    if(!shrinks()){b.classList.remove('full');hint.style.visibility='hidden';pic.style.cursor='default';pic.title='';return;}
-    var full=b.classList.contains('full');
-    var t=full?'Đang xem đúng kích thước thật · bấm vào ảnh để thu lại vừa màn hình'
-              :'Ảnh lớn hơn màn hình nên đang được thu cho vừa · bấm vào ảnh để xem đúng kích thước thật';
-    pic.style.cursor=full?'zoom-out':'zoom-in';hint.textContent=t;pic.title=t;hint.style.visibility='visible';
+    if(!shrinks()){b.classList.remove('full');pic.style.cursor='default';return;}
+    pic.style.cursor=b.classList.contains('full')?'zoom-out':'zoom-in';
   }
   pic.addEventListener('click',function(){if(!shrinks())return;b.classList.toggle('full');sync();});
   if(pic.complete&&pic.naturalWidth)sync();else pic.addEventListener('load',sync);
@@ -1432,18 +1555,16 @@ document.addEventListener('keydown',function(e){if(e.key==='ArrowLeft')seek(-5);
   /* Trang ảnh: mặc định THU CẢ ẢNH VỪA MÀN HÌNH — mở link ra là thấy trọn ảnh, không tràn kín
      màn hình và không phải cuộn. Ảnh nhỏ hơn khung thì giữ nguyên 1:1, không phóng to. Muốn chữ
      sắc nét đúng từng điểm ảnh thì bấm vào ảnh để sang kích thước thật (body.full).
-     --chrome = phần chiều cao không dành cho ảnh: padding + dòng gợi ý (+ tiêu đề nếu có). */
-  body.img{height:100vh;box-sizing:border-box;padding:16px;overflow:hidden;--chrome:68px}
-  body.img.titled{--chrome:116px}
-  #pic{max-width:100%;max-height:calc(100vh - var(--chrome, 68px))}
+     --chrome = phần chiều cao không dành cho ảnh: padding (+ tiêu đề nếu có). */
+  body.img{height:100vh;box-sizing:border-box;padding:16px;overflow:hidden;--chrome:32px}
+  body.img.titled{--chrome:80px}
+  #pic{max-width:100%;max-height:calc(100vh - var(--chrome, 32px))}
   /* Giấu thanh cuộn của trang ảnh: thanh cuộn dọc ăn ~17px bề ngang, đủ để ảnh 1920px trên màn
      1920px bị co còn 0,99 — co lẻ như vậy vẫn nội suy lại mọi cột và làm nhòe chữ theo từng dải.
      Cuộn bằng chuột / phím / cảm ứng vẫn bình thường. Trình duyệt chưa hỗ trợ :has() thì chỉ
      đơn giản là vẫn còn thanh cuộn. */
   html:has(#pic){scrollbar-width:none}
   html:has(#pic)::-webkit-scrollbar{display:none}
-  /* Dòng gợi ý neo đáy màn hình, không nằm trong luồng nên không chen vào khung ảnh */
-  .hint{position:fixed;left:0;right:0;bottom:0;margin:0;padding:8px 16px;color:#9ca3af;font-size:12px;text-align:center;background:rgba(17,17,17,.85)}
   /* Kích thước thật — canh về góc trên-trái để cuộn tới được mọi mép; canh giữa thì phần tràn bên trái bị cắt */
   body.img.full{height:auto;min-height:100vh;padding:0;overflow:auto;justify-content:flex-start;align-items:flex-start}
   body.img.full h1{margin-left:16px}
@@ -1474,7 +1595,7 @@ export default {
     // Đếm ngay từ đầu, kể cả OPTIONS lẫn 404 — Cloudflare cũng tính những lượt đó.
     const meter: Meter = { requests: 1, classA: 0, classB: 0, rowsWritten: 0 };
     try {
-      return await routes.handle(req, env, meter);
+      return await routes.handle(req, env, meter, ctx);
     } finally {
       // waitUntil: ghi sổ SAU khi response đã đi, người dùng không phải chờ thêm. Ghi hỏng
       // thì nuốt lỗi — sổ đếm sai vài lượt còn hơn làm hỏng một request thật.

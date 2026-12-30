@@ -12,3 +12,10 @@ bucket_name = "captures"
 binding = "DB"
 database_name = "captures-db"
 database_id = "1df501ed-4f9a-4cba-ae6c-c0f35bc9b66e"
+
+# Workers AI — viết lại nội dung bug (src/ai.ts). Gói Workers Free: 10.000 neuron/ngày.
+[ai]
+binding = "AI"
+
+# Trần Cloudflare và R2 do chủ hệ thống nhập trong Cài đặt của app, không đặt ở đây.
+# Secret cần đặt riêng (npx wrangler secret put <TÊN>): API_KEY, OWNER_EMAILS, GEMINI_API_KEY

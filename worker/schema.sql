@@ -67,3 +67,28 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+-- Cài đặt dùng chung cho mọi máy: mức trần AI, dung lượng R2 tối đa (worker/src/settings.ts)
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL          -- lần sửa gần nhất (epoch ms)
+);
+
+-- Sổ đếm AI theo ngày. Chỉ có con số, KHÔNG lưu nội dung bug (worker/src/ai.ts)
+CREATE TABLE IF NOT EXISTS ai_usage_daily (
+  day           TEXT NOT NULL,         -- theo giờ làm mới của từng dịch vụ (Gemini: giờ Thái Bình Dương)
+  provider      TEXT NOT NULL,         -- 'cloudflare' | 'gemini' | 'user' (cộng gộp của từng người)
+  user_id       TEXT NOT NULL,
+  ok            INTEGER NOT NULL DEFAULT 0,
+  errors        INTEGER NOT NULL DEFAULT 0,
+  calls         INTEGER NOT NULL DEFAULT 0,  -- lượt tính vào hạn mức
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  neurons       REAL NOT NULL DEFAULT 0,
+  estimated     INTEGER NOT NULL DEFAULT 0,  -- số lượt phải ghi số token ước tính
+  held_calls    INTEGER NOT NULL DEFAULT 0,  -- đang giữ chỗ cho lượt chưa xong
+  held_tokens   INTEGER NOT NULL DEFAULT 0,
+  held_neurons  REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, provider, user_id)
+);

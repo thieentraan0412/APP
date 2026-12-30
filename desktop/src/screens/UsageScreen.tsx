@@ -1,17 +1,22 @@
 import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import type { UsageStats, DailyUsageReport } from "../lib/api";
+import type { AiUsage, UsageStats, DailyUsageReport } from "../lib/api";
+import { AiUsageSection } from "../components/AiUsageSection";
 
 interface Props {
   stats: UsageStats | null;
   /** Sổ đếm request/thao tác do chính worker ghi. null = chưa đọc được. */
   daily: DailyUsageReport | null;
+  /** Lượt gọi / token AI. null = chưa đọc được. */
+  ai: AiUsage | null;
+  /** Mức trần R2 chủ hệ thống đặt, byte. null = chưa đọc được. */
+  r2Cap: number | null;
   loading: boolean;
   onRefresh: () => void;
 }
 
-// App chỉ chạm Workers + R2 + D1 (đối chiếu wrangler.toml và interface Env của worker),
-// nên trang này chỉ theo dõi ba thứ đó.
+// App chỉ chạm Workers + R2 + D1 + hai dịch vụ AI (đối chiếu wrangler.toml và interface Env của
+// worker), nên trang này chỉ theo dõi những thứ đó.
 //
 // Link Cloudflare mở thẳng đúng account/dịch vụ cho dễ bấm (mở bằng openUrl để bật
 // trình duyệt ngoài — <a target="_blank"> trong app Tauri thường không mở được).
@@ -19,6 +24,8 @@ const CF_ACCOUNT = "238081236ed2681c74bf7687ee55f0ee";
 const CF_DASH = `https://dash.cloudflare.com/${CF_ACCOUNT}`;
 const CF_R2 = `${CF_DASH}/r2/default/buckets/captures`;
 const CF_D1 = `${CF_DASH}/workers/d1/databases/1df501ed-4f9a-4cba-ae6c-c0f35bc9b66e`;
+const CF_AI = `${CF_DASH}/ai/workers-ai`;
+const GOOGLE_AI = "https://aistudio.google.com/rate-limit";
 function openExternal(url: string) {
   openUrl(url).catch(() => {});
 }
@@ -148,7 +155,7 @@ function DataRow({ label, value, sub }: { label: string; value: string; sub?: st
   );
 }
 
-export function UsageScreen({ stats, daily, loading, onRefresh }: Props) {
+export function UsageScreen({ stats, daily, ai, r2Cap, loading, onRefresh }: Props) {
   const s = stats;
 
   if (!s) {
@@ -233,6 +240,9 @@ export function UsageScreen({ stats, daily, loading, onRefresh }: Props) {
             </div>
             <Progress value={s.r2.bytes} max={LIMITS.r2Storage} />
             <div className="usage-data-list">
+              {r2Cap !== null && (
+                <DataRow label="Giới hạn bạn đặt" value={formatBytes(r2Cap)} sub={`đã dùng ${percent(s.r2.bytes, r2Cap).toFixed(1)}% · đổi trong Cài đặt`} />
+              )}
               <DataRow label="Ảnh (gồm bản gốc)" value={formatBytes(s.r2.imageBytes)} sub={`${formatNumber(s.d1.imageCount)} nội dung`} />
               <DataRow label="Trong đó: ảnh gốc" value={formatBytes(s.r2.originalBytes)} />
               <DataRow label="Video" value={formatBytes(s.r2.videoBytes)} sub={`${formatNumber(s.d1.videoCount)} nội dung`} />
@@ -353,11 +363,14 @@ export function UsageScreen({ stats, daily, loading, onRefresh }: Props) {
           )}
         </section>
 
+        <AiUsageSection usage={ai} loading={loading} />
 
         <div className="usage-links">
           <a href={CF_DASH} onClick={(e) => { e.preventDefault(); openExternal(CF_DASH); }}>Cloudflare Dashboard ↗</a>
           <a href={CF_R2} onClick={(e) => { e.preventDefault(); openExternal(CF_R2); }}>R2 ↗</a>
           <a href={CF_D1} onClick={(e) => { e.preventDefault(); openExternal(CF_D1); }}>D1 ↗</a>
+          <a href={CF_AI} onClick={(e) => { e.preventDefault(); openExternal(CF_AI); }}>Workers AI ↗</a>
+          <a href={GOOGLE_AI} onClick={(e) => { e.preventDefault(); openExternal(GOOGLE_AI); }}>Google AI Studio ↗</a>
         </div>
 
         <p className="usage-footnote">Hạn mức gói Free theo tài liệu Cloudflare 08/2026. Sổ đếm chỉ tính từ lúc worker được cập nhật.</p>
@@ -371,7 +384,7 @@ function Header({ loading, onRefresh, generatedAt }: { loading: boolean; onRefre
   return (
     <header className="usage-header">
       <div>
-        <h1>Mức sử dụng Cloudflare</h1>
+        <h1>Mức sử dụng</h1>
         <p>{generatedAt ? `Toàn hệ thống · cập nhật ${new Date(generatedAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}` : "Quét toàn bộ R2 và D1"}</p>
       </div>
       <button onClick={onRefresh} disabled={loading}>
@@ -405,6 +418,8 @@ function UsageStyles() {
     .usage-links a{font-size:10.5px;color:#4b5563;font-weight:700;text-decoration:none;border:1px solid #e4e7eb;border-radius:8px;padding:7px 12px;background:#fff;cursor:pointer}
     .usage-links a:hover{background:#f9fafb;border-color:#c3c7cf}
     .usage-today-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;margin-top:14px}
+    .usage-today-grid--ai{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .ai-rpd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;color:#4b5563;font-weight:600}.ai-rpd input{width:92px;padding:4px 8px;font-size:12px;text-align:right}
     .usage-today-empty{margin-top:14px;padding:14px;border:1px dashed #dfe2e7;border-radius:10px;font-size:11.5px;color:#9aa1ac;text-align:center}
     .usage-quota{border:1px solid #e4e7eb;border-radius:11px;padding:12px 13px;background:#fafbfc}
     .usage-quota-head{display:flex;align-items:baseline;justify-content:space-between;font-size:10.5px;color:#6b7280;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
@@ -422,6 +437,15 @@ function UsageStyles() {
     .usage-billing-head p{margin:6px 0 0;font-size:11.5px;color:#6b7280;line-height:1.55}
     .usage-cost-row--head{background:#fafbfc;font-weight:700;color:#6b7280;font-size:10.5px;text-transform:uppercase;letter-spacing:.03em}
     .usage-headroom-card--tight{background:#fef2f2;border-color:#fecaca}
+    .ai-table-wrap{margin-top:13px;overflow-x:auto;border:1px solid #e4e7eb;border-radius:10px}
+    .ai-table{width:100%;border-collapse:collapse;font-size:12px}
+    .ai-table th,.ai-table td{padding:8px 12px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .ai-table th:first-child{text-align:left}.ai-table thead th{background:#fafbfc;color:#6b7280;font-size:11px}.ai-table tbody tr{border-top:1px solid #eef0f3}
+    .ai-chart-note{margin:8px 0 0;font-size:11px;color:#6b7280}
+    .ai-chart-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin-top:15px;font-size:11.5px;color:#6b7280}.ai-chart-head b{color:#252a34}.ai-chart-max{margin-left:auto}
+    .ai-key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}.ai-key--cloudflare{background:#4f46e5}.ai-key--gemini{background:#0e9f8e}
+    .ai-chart{display:flex;align-items:stretch;gap:3px;height:84px;margin-top:8px;border-bottom:1px solid #d8dce3}
+    .ai-chart-col{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:flex-end;gap:1px}.ai-chart-col:hover{background:#f1f3f6}.ai-chart-col>div{min-height:2px;border-radius:2px 2px 0 0}
     @media(max-width:950px){
       .usage-today-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
     }

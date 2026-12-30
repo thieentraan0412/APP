@@ -1,6 +1,7 @@
 // Gọi API Worker để upload, lấy link, và quản lý nội dung.
 import type { Annotations } from "../types";
 import { getToken } from "./auth";
+import { whenText } from "./ai";
 
 // Đọc cấu hình từ .env (xem desktop/.env.example). Vite chỉ expose biến VITE_*.
 // Lưu ý: API key vẫn nằm trong bản build app desktop nên không thật sự bí mật —
@@ -57,6 +58,142 @@ async function fetchRetry(
   throw lastErr;
 }
 
+/** Lỗi Worker trả về kèm mã, để giao diện biết nên đưa ra lối thoát nào. */
+export class ApiError extends Error {
+  constructor(message: string, readonly code: string | null = null) {
+    super(message);
+  }
+}
+export const isStorageFull = (err: unknown): boolean => err instanceof ApiError && err.code === "storage_full";
+
+/** Câu lỗi để hiện: lỗi của Worker đã là tiếng Việt trọn câu, không cần chữ "Error:" ở đầu. */
+export const errorText = (err: unknown): string => (err instanceof ApiError ? err.message : String(err));
+
+async function apiError(res: Response, fallback: string): Promise<ApiError> {
+  const body = (await res.json().catch(() => null)) as { error?: string; code?: string } | null;
+  return body?.code && body.error ? new ApiError(body.error, body.code) : new ApiError(`${fallback} (HTTP ${res.status})`);
+}
+
+/** Gọi MỘT lần, có hạn chờ, huỷ được. Dùng cho việc không nên tự thử lại (AI tốn lượt). */
+async function fetchOnce(path: string, timeoutMs: number, opts: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
+  const ctrl = new AbortController();
+  const abort = () => ctrl.abort();
+  signal?.addEventListener("abort", abort);
+  if (signal?.aborted) abort();
+  const timer = setTimeout(abort, timeoutMs);
+  try {
+    const res = await globalThis.fetch(`${WORKER_URL}${path}`, { ...opts, headers: { ...authHeaders(), ...opts.headers }, signal: ctrl.signal });
+    // Đọc hết nội dung trong hạn chờ: có phản hồi rồi vẫn có thể treo ở phần thân.
+    return new Response(await res.arrayBuffer(), { status: res.status });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+// ---------- Mức trần dùng chung ----------
+export interface LimitValues {
+  cfNeurons: number;
+  cfTokens: number;
+  r2Bytes: number;
+}
+export interface ServerSettings {
+  values: LimitValues;
+  ranges: Record<keyof LimitValues, { min: number; max: number; default: number }>;
+  r2Used: number;
+  /** Chỉ chủ hệ thống sửa được. */
+  canEdit: boolean;
+}
+
+export async function getServerSettings(): Promise<ServerSettings> {
+  const res = await fetchOnce("/api/settings", 10_000);
+  if (!res.ok) throw await apiError(res, "Không tải được giới hạn");
+  return res.json();
+}
+
+export async function patchServerSettings(values: Partial<LimitValues>): Promise<ServerSettings> {
+  const res = await fetchOnce("/api/settings", 10_000, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(values),
+  }).catch(() => { throw new ApiError("Không kết nối được máy chủ, chưa lưu. Hãy thử lại"); });
+  if (!res.ok) throw await apiError(res, "Chưa lưu được");
+  return res.json();
+}
+
+/**
+ * Kiểm tra chỗ trống trước khi đẩy file nặng lên, khỏi mất vài phút tải rồi mới bị từ chối.
+ * Không hỏi được (mất mạng, máy chủ đời cũ) thì cứ tải: máy chủ mới là nơi quyết định.
+ */
+async function assertStorageRoom(bytes: number) {
+  if (bytes < 5_000_000) return;
+  let s: ServerSettings;
+  try {
+    const res = await fetchOnce("/api/settings", 4_000);
+    if (!res.ok) return;
+    s = await res.json();
+  } catch {
+    return;
+  }
+  if (s.r2Used + bytes <= s.values.r2Bytes) return;
+  const gb = (n: number) => (n / 1e9).toFixed(2).replace(".", ",");
+  throw new ApiError(`Kho đã dùng ${gb(s.r2Used)} / ${gb(s.values.r2Bytes)} GB, không đủ chỗ cho ${Math.round(bytes / 1e6)} MB`, "storage_full");
+}
+
+// ---------- AI viết lại nội dung bug ----------
+export interface AiProviderToday {
+  ok: number;
+  errors: number;
+  calls: number;
+  input: number;
+  output: number;
+  neurons: number;
+  /** Số lượt phải ước tính token vì dịch vụ không trả về */
+  estimated: number;
+  resetAt: number;
+}
+export interface AiUsage {
+  cloudflare: AiProviderToday & { maxNeurons: number; maxTokens: number };
+  gemini: AiProviderToday & { configured: boolean; blockedUntil: number | null };
+  mine: { calls: number; tokens: number };
+  days: { day: string; provider: "cloudflare" | "gemini"; tokens: number; ok: number; errors: number }[];
+}
+
+export async function getAiUsage(): Promise<AiUsage> {
+  const res = await fetchOnce("/api/ai/usage", 10_000);
+  if (!res.ok) throw await apiError(res, "Không tải được thống kê AI");
+  return res.json();
+}
+
+/** Chỉ gửi chữ của các cột được bật AI. Lỗi ném ra đã là câu hiện được ngay. */
+export async function rewriteBug(
+  fields: { id: string; text: string; multiline: boolean; layout: string }[],
+  /** Giá trị cũ của từng cột trống để AI chọn, xem fillOptions trong bugsheet.ts. */
+  choices: { name: string; options: string[] }[],
+  allowGemini: boolean,
+  signal: AbortSignal
+): Promise<{ provider: "cloudflare" | "gemini"; results: Record<string, string>; picks?: (number | null)[] }> {
+  let res: Response;
+  try {
+    // 30 giây: Worker chờ mỗi dịch vụ tối đa 12 giây và có thể thử cả hai.
+    res = await fetchOnce("/api/ai/rewrite", 30_000, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields, allowGemini, ...(choices.length > 0 && { choices }) }),
+    }, signal);
+  } catch {
+    throw new ApiError("AI không trả lời, có thể do mạng chậm. Nội dung của bạn vẫn còn, hãy thử lại");
+  }
+  if (res.ok) return res.json();
+  const body = (await res.json().catch(() => null)) as { error?: string; code?: string; resetAt?: number } | null;
+  if (res.status === 401) throw new ApiError("Phiên đăng nhập đã hết hạn. Hãy đăng xuất rồi đăng nhập lại để dùng AI");
+  if (res.status === 404) throw new ApiError("Máy chủ chưa có chức năng AI, cần cập nhật máy chủ");
+  if (body?.code && body.error) {
+    throw new ApiError(body.resetAt ? `${body.error}. Dùng lại được từ ${whenText(body.resetAt)}` : body.error, body.code);
+  }
+  throw new ApiError("AI chưa viết lại được, hãy thử lại");
+}
+
 export interface LibraryItem {
   id: string;
   type: "image" | "video";
@@ -109,6 +246,7 @@ export async function uploadImage(
 
 export async function uploadVideo(blob: Blob): Promise<UploadResult> {
   assertUploadSize(blob.size, "Video", "Cắt bớt đoạn rồi lưu lại, hoặc dùng \"Lưu vào máy\".");
+  await assertStorageRoom(blob.size);
   const form = new FormData();
   form.append("file", blob, "video.mp4");
   form.append("type", "video");
@@ -153,7 +291,7 @@ async function postUpload(form: FormData): Promise<UploadResult> {
     headers: authHeaders(),
     body: form,
   });
-  if (!res.ok) throw new Error(`Tải lên thất bại (HTTP ${res.status})`);
+  if (!res.ok) throw await apiError(res, "Tải lên thất bại");
   return res.json();
 }
 
@@ -238,7 +376,7 @@ async function patchItem(id: string, form: FormData): Promise<{ url: string }> {
     headers: authHeaders(),
     body: form,
   });
-  if (!res.ok) throw new Error(`Cập nhật thất bại (HTTP ${res.status})`);
+  if (!res.ok) throw await apiError(res, "Cập nhật thất bại");
   return res.json();
 }
 

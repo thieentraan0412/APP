@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { webpQuality } from "../lib/flatten";
 import { BugColumnsCard } from "../components/BugColumnsCard";
+import { AiCard } from "../components/AiCard";
+import { LimitsCard } from "../components/LimitsCard";
 import type { BugColumn } from "../lib/bugsheet";
+import type { AiPrefs } from "../lib/ai";
+import type { AiUsage, ServerSettings } from "../lib/api";
 
 interface Props {
   capture: string;
@@ -25,6 +29,18 @@ interface Props {
   onBugColumnsChange: (next: BugColumn[]) => void;
   onRemoveBugColumn: (col: BugColumn) => void;
   onResetBugColumns: () => void;
+  aiPrefs: AiPrefs;
+  onAiPrefsChange: (change: Partial<AiPrefs>) => void;
+  aiUsage: AiUsage | null;
+  /** Mức trần dùng chung cho mọi máy (lưu trên Worker). null = chưa đọc được. */
+  serverSettings: ServerSettings | null;
+  serverSettingsLoading: boolean;
+  onReloadServerSettings: () => void;
+  onServerSettingsSaved: (next: ServerSettings) => void;
+  /** Mục đang mở. App giữ để nơi khác mở thẳng được đúng mục cần chỉnh. */
+  section: SettingsSection;
+  onSectionChange: (next: SettingsSection) => void;
+  focusR2Limit: boolean;
   onBack: () => void;
   onCheckUpdate: () => void;
   updateChecking: boolean;
@@ -239,6 +255,16 @@ function QualityPicker({
   );
 }
 
+// Danh sách bên trái. Mỗi mục hiện một hoặc vài thẻ ở bên phải.
+export type SettingsSection = "keys" | "quality" | "bugs" | "ai" | "system";
+const SECTIONS: { id: SettingsSection; label: string }[] = [
+  { id: "keys", label: "Phím tắt" },
+  { id: "quality", label: "Chất lượng" },
+  { id: "bugs", label: "Cột bug Excel" },
+  { id: "ai", label: "AI và giới hạn" },
+  { id: "system", label: "Hệ thống" },
+];
+
 interface Keys {
   capture: string;
   record: string;
@@ -263,7 +289,7 @@ const DEFAULT_KEYS: Keys = {
   regionRecord: "Control+Shift+4",
 };
 
-export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, bugColumns, onBugColumnsChange, onRemoveBugColumn, onResetBugColumns, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
+export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, bugColumns, onBugColumnsChange, onRemoveBugColumn, onResetBugColumns, aiPrefs, onAiPrefsChange, aiUsage, serverSettings, serverSettingsLoading, onReloadServerSettings, onServerSettingsSaved, section, onSectionChange, focusR2Limit, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
   const [keys, setKeys] = useState<Keys>({ capture, record, region, pause, regionRecord });
   const [saving, setSaving] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -364,11 +390,27 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
         <header className="settings-header">
           <div>
             <h2>Cài đặt</h2>
-            <p className="settings-subtitle">Tuỳ chỉnh phím tắt, chất lượng, cột bug, cập nhật và tài khoản</p>
+            <p className="settings-subtitle">Chọn mục cần chỉnh</p>
           </div>
           <button className="settings-back" onClick={onBack}>← Trang chính</button>
         </header>
 
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="Các mục cài đặt">
+            {SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                className={section === s.id ? "active" : ""}
+                aria-current={section === s.id ? "page" : undefined}
+                onClick={() => onSectionChange(s.id)}
+              >
+                {s.label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Mục không chọn chỉ ẨN chứ không gỡ ra: số đang gõ dở ở "Giới hạn sử dụng" phải còn. */}
+          <div className="settings-panel" hidden={section !== "keys"}>
         {/* Phím tắt toàn cục */}
         <section className="settings-card">
           <div className="settings-card-head">
@@ -396,6 +438,9 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
           </div>
         </section>
 
+          </div>
+
+          <div className="settings-panel" hidden={section !== "quality"}>
         {/* Chất lượng ảnh & video */}
         <section className="settings-card">
           <div className="settings-card-head">
@@ -439,6 +484,9 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
           </div>
         </section>
 
+          </div>
+
+          <div className="settings-panel" hidden={section !== "bugs"}>
         {/* Cột bug để dán vào Excel */}
         <BugColumnsCard
           columns={bugColumns}
@@ -447,6 +495,22 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
           onReset={onResetBugColumns}
         />
 
+          </div>
+
+          <div className="settings-panel" hidden={section !== "ai"}>
+        <AiCard prefs={aiPrefs} onChange={onAiPrefsChange} usage={aiUsage} />
+
+        <LimitsCard
+          settings={serverSettings}
+          loading={serverSettingsLoading}
+          onReload={onReloadServerSettings}
+          onSaved={onServerSettingsSaved}
+          focusR2={focusR2Limit}
+        />
+
+          </div>
+
+          <div className="settings-panel" hidden={section !== "system"}>
         {/* Khởi động cùng máy */}
         <section className="settings-card">
           <div className="settings-card-head">
@@ -513,6 +577,8 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
             <button className="btn-danger" onClick={onLogout}>Đăng xuất</button>
           </div>
         </section>
+          </div>
+        </div>
       </div>
     </main>
   );

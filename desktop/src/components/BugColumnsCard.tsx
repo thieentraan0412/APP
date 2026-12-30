@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { columnName, type BugColumn, type BugColumnKind } from "../lib/bugsheet";
+import { BUG_LAYOUT, columnName, LAYOUT_MAX, usesAi, usesFill, type BugColumn, type BugColumnKind } from "../lib/bugsheet";
 
 interface Props {
   columns: BugColumn[];
@@ -39,6 +39,8 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
             Lưu ảnh / video xong, app hiện form với đúng các cột này. Xếp thứ tự giống sheet của bạn thì
             copy một lần là dán khớp từng ô. Mỗi lần lưu mới, form trống lại từ đầu, trừ link và các cột có “Điền sẵn”. Kiểu “Tiêu đề” lấy tiêu
             đề bạn gõ cho ảnh / video, vào form vẫn sửa được.
+            Cột có AI “Viết lại” thì đặt được layout riêng: chữ trong [ ] là chỗ AI điền, phần còn lại giữ nguyên.
+            “Điền khi trống” đề xuất một giá trị bạn từng nhập, không đặt tên mới.
           </p>
         </div>
       </div>
@@ -48,6 +50,7 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
           <span>Tên cột</span>
           <span>Kiểu nhập</span>
           <span>Điền sẵn</span>
+          <span>AI</span>
         </div>
         <ol className="bugcol-list">
           {columns.map((c, i) => {
@@ -84,6 +87,21 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
                   value={c.kind in AUTO_SOURCE ? "" : c.preset}
                   onChange={(e) => patch(c.id, { preset: e.target.value })}
                 />
+                {c.kind === "link" ? (
+                  <span className="bugcol-ai bugcol-ai--none">Không dùng</span>
+                ) : (
+                  <select
+                    className="lib-select"
+                    aria-label={`AI làm gì với cột ${name}`}
+                    value={usesAi(c) ? (usesFill(c) ? "both" : "rewrite") : usesFill(c) ? "fill" : "off"}
+                    onChange={(e) => patch(c.id, { ai: ["rewrite", "both"].includes(e.target.value), fill: ["fill", "both"].includes(e.target.value) })}
+                  >
+                    <option value="off">Không dùng</option>
+                    <option value="rewrite">Viết lại</option>
+                    <option value="fill">Điền khi trống</option>
+                    <option value="both">Cả hai</option>
+                  </select>
+                )}
                 <button className="lib-ico" disabled={i === 0} onClick={() => move(i, -1)} title="Đưa lên" aria-label={`Đưa cột ${name} lên`}>
                   <svg {...S}><path d="M12 19V5M6 11l6-6 6 6" /></svg>
                 </button>
@@ -99,13 +117,29 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
                 >
                   <svg {...S}><path d="M18 6 6 18M6 6l12 12" /></svg>
                 </button>
+                {usesAi(c) && (
+                  <div className="bugcol-layout">
+                    <label htmlFor={`bugcol-layout-${c.id}`}>Layout AI</label>
+                    <textarea
+                      id={`bugcol-layout-${c.id}`}
+                      className="bug-input"
+                      rows={2}
+                      spellCheck={false}
+                      maxLength={LAYOUT_MAX}
+                      placeholder="Để trống thì AI chỉ sửa câu chữ, không đổi cách trình bày"
+                      value={c.aiLayout}
+                      onChange={(e) => patch(c.id, { aiLayout: e.target.value })}
+                    />
+                    {!c.aiLayout.trim() && <button onClick={() => patch(c.id, { aiLayout: BUG_LAYOUT })}>Dùng mẫu</button>}
+                  </div>
+                )}
               </li>
             );
           })}
         </ol>
       </div>
       <div className="settings-card-footer">
-        <button onClick={() => onChange([...columns, { id: nanoid(8), name: "", kind: "text", preset: "" }])}>+ Thêm cột</button>
+        <button onClick={() => onChange([...columns, { id: nanoid(8), name: "", kind: "text", preset: "", ai: false, fill: true, aiLayout: "" }])}>+ Thêm cột</button>
         <button onClick={onReset}>Khôi phục mặc định</button>
         <span className="settings-hint">{columns.length} cột · đổi xong là lưu ngay</span>
       </div>

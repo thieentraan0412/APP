@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 
 // Ghi bug sau khi lưu ảnh / video, rồi copy dán thẳng vào sheet: mỗi ảnh / video là MỘT DÒNG,
 // các ô theo đúng thứ tự cột người dùng cấu hình trong Cài đặt. Mọi thứ nằm trên máy này
-// (localStorage), không gửi lên server.
+// (localStorage). Chỉ khi bấm "Viết lại bằng AI", chữ của các cột có `ai`
+// và danh sách giá trị cũ của các cột có `fill` mới được gửi đi.
 
 /**
  * text = một dòng · long = nhiều dòng · title = một dòng, lấy sẵn tiêu đề ảnh / video rồi sửa thoải
@@ -17,6 +18,23 @@ export interface BugColumn {
   /** Điền sẵn mỗi khi lưu ảnh / video mới (vd tên tester). Rỗng = ô bắt đầu trống.
    *  Chỉ dùng cho text / long — hai kiểu còn lại app tự lấy giá trị. */
   preset: string;
+  /** Cho AI viết lại cột này. Cột link không bao giờ được gửi, dù cờ này là gì (xem usesAi). */
+  ai: boolean;
+  /** Ô trống thì đề xuất một giá trị từng nhập ở cột này. Cột link không dùng (xem usesFill). */
+  fill: boolean;
+  /** Khuôn AI phải trình bày theo, riêng cho cột này. Rỗng = chỉ sửa câu chữ. */
+  aiLayout: string;
+}
+
+export const LAYOUT_MAX = 500; // khớp MAX_LAYOUT_CHARS trong worker/src/ai.ts
+export const BUG_LAYOUT = "1. [BƯỚC 1] --> 2. [BƯỚC 2] --> LỖI: [LỖI GẶP PHẢI] --> CẦN FIX: [CẦN SỬA GÌ]";
+
+export function usesAi(col: BugColumn): boolean {
+  return col.ai && col.kind !== "link";
+}
+
+export function usesFill(col: BugColumn): boolean {
+  return col.fill && col.kind !== "link";
 }
 
 export interface BugRow {
@@ -31,11 +49,11 @@ export interface BugRow {
 }
 
 export const DEFAULT_BUG_COLUMNS: BugColumn[] = [
-  { id: "menu", name: "Menu", kind: "text", preset: "" },
-  { id: "sub", name: "Sub-module", kind: "text", preset: "" },
-  { id: "bugs", name: "Bugs", kind: "long", preset: "" },
-  { id: "link", name: "Link video/image", kind: "link", preset: "" },
-  { id: "tester", name: "Tester", kind: "text", preset: "Thien" },
+  { id: "menu", name: "Menu", kind: "text", preset: "", ai: false, fill: true, aiLayout: "" },
+  { id: "sub", name: "Sub-module", kind: "text", preset: "", ai: false, fill: true, aiLayout: "" },
+  { id: "bugs", name: "Bugs", kind: "long", preset: "", ai: true, fill: true, aiLayout: BUG_LAYOUT },
+  { id: "link", name: "Link video/image", kind: "link", preset: "", ai: false, fill: false, aiLayout: "" },
+  { id: "tester", name: "Tester", kind: "text", preset: "Thien", ai: false, fill: true, aiLayout: "" },
 ];
 
 export function columnName(col: BugColumn, index: number): string {
@@ -44,6 +62,101 @@ export function columnName(col: BugColumn, index: number): string {
 
 export function cellValue(col: BugColumn, row: BugRow): string {
   return col.kind === "link" ? row.link : row.values[col.id] ?? "";
+}
+
+// ── Tự điền ô trống từ giá trị từng nhập ───────────────────
+// Khớp các hằng MAX_* trong worker/src/ai.ts.
+const FILL_OPTIONS = 40; // mỗi cột
+const FILL_VALUE_MAX = 200;
+const FILL_CHARS = 8_000; // cả lượt
+
+const norm = (s: string | undefined) => (s ?? "").trim().toLowerCase();
+const byNewest = (rows: BugRow[]) => [...rows].sort((a, b) => b.createdAt - a.createdAt);
+
+/**
+ * Các cột "Một dòng" đứng LIỀN bên trái: Menu → Sub-module. Giá trị của cột phải đi theo giá trị của
+ * chúng. Cột nằm rời (Tester ở sau Link) thì không phụ thuộc gì.
+ */
+function parents(columns: BugColumn[], col: BugColumn): BugColumn[] {
+  if (col.kind !== "text") return [];
+  const out: BugColumn[] = [];
+  for (let i = columns.indexOf(col) - 1; i >= 0 && columns[i].kind === "text"; i--) out.unshift(columns[i]);
+  return out;
+}
+
+function fitsParents(columns: BugColumn[], col: BugColumn, row: BugRow, known: Record<string, string>): boolean {
+  return parents(columns, col).every((p) => norm(known[p.id]) === "" || norm(row.values[p.id]) === norm(known[p.id]));
+}
+
+export interface FillField {
+  col: BugColumn;
+  name: string;
+  /** Giá trị từng nhập, mới nhất trước, khớp với các ô bên trái đã gõ. */
+  values: string[];
+  /** Cùng thứ tự với `values`; kèm giá trị từng đi chung để AI không ghép sai cặp. */
+  labels: string[];
+}
+
+/** Các ô đang trống cần đề xuất giá trị. */
+export function fillFields(columns: BugColumn[], rows: BugRow[], values: Record<string, string>): FillField[] {
+  const newest = byNewest(rows);
+  let room = FILL_CHARS;
+  return columns.flatMap((col, i) => {
+    if (!usesFill(col) || norm(values[col.id]) !== "") return [];
+    const parent = parents(columns, col).pop();
+    const found = new Map<string, { value: string; under: Set<string> }>();
+    for (const r of newest) {
+      const value = (r.values[col.id] ?? "").trim();
+      if (!value || value.length > FILL_VALUE_MAX || !fitsParents(columns, col, r, values)) continue;
+      const item = found.get(norm(value)) ?? { value, under: new Set<string>() };
+      const up = parent ? (r.values[parent.id] ?? "").trim() : "";
+      if (up && item.under.size < 3) item.under.add(up);
+      found.set(norm(value), item);
+    }
+    if (col.kind !== "title" && col.preset.trim() && !found.has(norm(col.preset))) {
+      found.set(norm(col.preset), { value: col.preset.trim(), under: new Set() });
+    }
+    const items: { value: string; label: string }[] = [];
+    for (const { value, under } of found.values()) {
+      const label = (under.size > 0 ? `${value} (thuộc ${[...under].join(", ")})` : value).slice(0, 300);
+      if (items.length === FILL_OPTIONS || label.length > room) break;
+      room -= label.length;
+      items.push({ value, label });
+    }
+    return [{ col, name: columnName(col, i), values: items.map((x) => x.value), labels: items.map((x) => x.label) }];
+  });
+}
+
+export interface FillResult {
+  value: string;
+  /** ai = AI chọn · recent = AI không chắc nên lấy giá trị gần nhất · none = chưa có gì để điền */
+  from: "ai" | "recent" | "none";
+  /** Giá trị cũ để người dùng chọn lại. */
+  options: string[];
+}
+
+/** Ghép lựa chọn của AI vào từng ô. AI không chắc thì vẫn đưa ra giá trị gần nhất, có đánh dấu. */
+export function resolveFills(
+  columns: BugColumn[], rows: BugRow[], values: Record<string, string>,
+  fields: FillField[], picks: (string | null)[]
+): Record<string, FillResult> {
+  const newest = byNewest(rows);
+  const known = { ...values };
+  fields.forEach((f, i) => { if (picks[i]) known[f.col.id] = picks[i]!; });
+  const out: Record<string, FillResult> = {};
+  fields.forEach((f, i) => {
+    let value = picks[i] ?? "";
+    let from: FillResult["from"] = value ? "ai" : "none";
+    // Mô tả bug và tiêu đề là riêng của từng ảnh, lấy của lần trước là chắc chắn sai.
+    if (!value && f.col.kind === "text") {
+      const row = newest.find((r) => norm(r.values[f.col.id]) !== "" && fitsParents(columns, f.col, r, known));
+      value = row?.values[f.col.id].trim() || f.col.preset.trim();
+      if (value) from = "recent";
+    }
+    known[f.col.id] = value;
+    out[f.col.id] = { value, from, options: f.values };
+  });
+  return out;
 }
 
 // ── Nội dung dán vào Excel / Google Sheets ─────────────────
@@ -77,13 +190,13 @@ function load<T>(key: string, ok: (v: unknown) => boolean, fallback: T): T {
   }
 }
 
-// Cấu hình lưu từ bản chưa có phần điền sẵn thì lấy theo cột mặc định cùng id.
+// Cấu hình lưu từ bản chưa có phần điền sẵn / phần AI thì lấy theo cột mặc định cùng id.
 function loadColumns(): BugColumn[] {
   const saved = load<BugColumn[]>(COLUMNS_KEY, (v) => Array.isArray(v) && v.length > 0, DEFAULT_BUG_COLUMNS);
-  return saved.map(({ id, name, kind, preset }) => ({
-    id, name, kind,
-    preset: preset ?? DEFAULT_BUG_COLUMNS.find((d) => d.id === id)?.preset ?? "",
-  }));
+  return saved.map(({ id, name, kind, preset, ai, fill, aiLayout }) => {
+    const def = DEFAULT_BUG_COLUMNS.find((d) => d.id === id);
+    return { id, name, kind, preset: preset ?? def?.preset ?? "", ai: ai ?? def?.ai ?? false, fill: fill ?? kind !== "link", aiLayout: aiLayout ?? def?.aiLayout ?? "" };
+  });
 }
 
 /** Form trống: chỉ có các giá trị điền sẵn. Cột tiêu đề tính là trống ở đây — có tiêu đề nghĩa là
@@ -124,6 +237,12 @@ export function useBugSheet(onStorageError: (message: string) => void) {
   /** Gõ trên form ở màn kết quả: tự lưu từng phím. */
   function editForm(id: string, link: string, colId: string, value: string) {
     saveForm(id, link, { ...formValues(id), [colId]: value });
+  }
+
+  /** Thay nhiều ô cùng lúc (bản AI viết). Gọi editForm hai lần liền nhau thì lần sau dựng lại từ
+   *  giá trị cũ và làm mất ô của lần trước. */
+  function editFormCells(id: string, link: string, cells: Record<string, string>) {
+    saveForm(id, link, { ...formValues(id), ...cells });
   }
 
   /**
@@ -191,6 +310,6 @@ export function useBugSheet(onStorageError: (message: string) => void) {
 
   return {
     columns, setColumns, rows,
-    formValues, editForm, fillTitle, formRow, editRow, markCopied, removeRow, dropUncopied, uncopiedCount,
+    formValues, editForm, editFormCells, fillTitle, formRow, editRow, markCopied, removeRow, dropUncopied, uncopiedCount,
   };
 }
