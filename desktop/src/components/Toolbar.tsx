@@ -40,7 +40,7 @@ const SHAPE_TOOLS: { tool: Tool; Icon: ComponentType; label: string }[] = [
 // nên Che mờ và QR (không dùng liên tục như bút vẽ) rút xuống menu ⋮ thay vì chen tiếp.
 // Phải làm bằng JS chứ không phải CSS: hai nút đổi CHỖ trong cây DOM chứ không chỉ đổi
 // cách hiện, mà CSS thì không di chuyển được phần tử sang menu khác.
-const COMPACT_QUERY = "(max-width: 1180px)";
+const COMPACT_QUERY = "(max-width: 1360px)";
 
 function useCompact() {
   const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_QUERY).matches);
@@ -69,6 +69,10 @@ interface Props {
   /** Xuất ảnh (đã gộp chú thích) ra file trên máy — không đăng lên cloud */
   onSaveLocal: () => void;
   savingLocal: boolean;
+  /** Đang chọn xem 1:1 (thay vì thu vừa khung) và ảnh đang hiện bao nhiêu % ở mức vừa khung. */
+  actualSize: boolean;
+  onToggleActualSize: () => void;
+  shownPct: number;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
@@ -135,7 +139,7 @@ function useDismiss(open: boolean, close: () => void) {
 export function Toolbar(props: Props) {
   const {
     tool, setTool, onDelete, canDelete, deleteCount, onBack, onSave, saving, title, setTitle, onScanQr,
-    onSaveLocal, savingLocal,
+    onSaveLocal, savingLocal, actualSize, onToggleActualSize, shownPct,
     onUndo, onRedo, canUndo, canRedo,
     highlightColor, setHighlightColor, highlightThickness, setHighlightThickness,
     highlightOpacity, setHighlightOpacity, showHighlightOptions, editingSelected,
@@ -319,6 +323,21 @@ export function Toolbar(props: Props) {
         </div>
 
         <span style={{ flex: 1 }} />
+        {/* Ảnh lớn hơn khung thì đang bị thu nhỏ nên chữ mờ — đây là lối xem đúng từng điểm ảnh.
+            Ảnh đã lọt khung thì vốn là 1:1, không có gì để đổi. */}
+        <button
+          className={actualSize && shownPct < 100 ? "active" : ""}
+          aria-pressed={actualSize && shownPct < 100}
+          disabled={shownPct >= 100}
+          onClick={onToggleActualSize}
+          title={
+            shownPct >= 100 ? "Ảnh đang hiện đúng kích thước thật"
+            : actualSize ? "Đang xem đúng kích thước thật (cuộn để xem tiếp) — bấm để thu ảnh vừa khung"
+            : `Ảnh đang thu còn ${shownPct}% cho vừa khung nên chữ hơi mờ — bấm để xem đúng kích thước thật`
+          }
+        >
+          <span className="tb-txt tb-txt--wide">Xem</span>1:1
+        </button>
         <input
           className="title-input"
           type="text"

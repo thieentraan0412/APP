@@ -1396,11 +1396,18 @@ document.addEventListener('keydown',function(e){if(e.key==='ArrowLeft')seek(-5);
   // Mặc định: cả ảnh nằm gọn trong màn hình. Bấm vào ảnh: xem đúng kích thước thật (cuộn được).
   // Chỉ ảnh phải thu nhỏ mới có gì để đổi — ảnh đã lọt màn hình thì bấm không làm gì.
   // Đo theo khung của chế độ mặc định nên kết quả không đổi khi đang ở kích thước thật.
+  // Windows phóng 125% / 150% thì 1 CSS px = 1,25 / 1,5 điểm ảnh: cứ để 1920 CSS px là ảnh bị phóng
+  // lẻ và nhòe chữ. Chia cho k để mỗi pixel ảnh chiếm đúng một số NGUYÊN điểm ảnh — chỉ bỏ phần lẻ,
+  // giữ 2x / 3x của điện thoại và màn Retina, không thì chữ bé xíu. Đọc một lần lúc mở trang để
+  // Ctrl + sau đó vẫn phóng to được ảnh.
+  var r=window.devicePixelRatio||1,k=r/Math.max(1,Math.floor(r));
   function shrinks(){
     var c=parseFloat(getComputedStyle(b).getPropertyValue('--chrome'))||68;
-    return pic.naturalWidth>document.documentElement.clientWidth-32||pic.naturalHeight>window.innerHeight-c;
+    return pic.naturalWidth/k>document.documentElement.clientWidth-32||pic.naturalHeight/k>window.innerHeight-c;
   }
   function sync(){
+    // Đang thu vừa màn hình thì để CSS lo; còn lại đặt đúng bề ngang thật.
+    pic.style.width=shrinks()&&!b.classList.contains('full')?'':pic.naturalWidth/k+'px';
     if(!shrinks()){b.classList.remove('full');hint.style.visibility='hidden';pic.style.cursor='default';pic.title='';return;}
     var full=b.classList.contains('full');
     var t=full?'Đang xem đúng kích thước thật · bấm vào ảnh để thu lại vừa màn hình'

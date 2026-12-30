@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type Konva from "konva";
 import { AnnotateCanvas, HIGHLIGHT_OPACITY, measureInfo, toImagePoint } from "../components/AnnotateCanvas";
 import { Toolbar, HIGHLIGHT_COLORS } from "../components/Toolbar";
-import { flattenStage, dataUrlToBlob, imageToWebpBlob, webpQuality } from "../lib/flatten";
+import { flattenStage, dataUrlToBlob, imageToWebpBlob, webpQuality, exportRatio, ratioFor } from "../lib/flatten";
 import type { Annotations, Arrow, Box, Highlight, Measure, Note, Shape, StepMarker, Tool } from "../types";
 import { nanoid } from "nanoid";
 import jsQR from "jsqr";
@@ -28,6 +28,7 @@ type ClipItem =
 
 const COLOR = "#ff2d2d"; // màu khung + note (đỏ)
 const PADDING = 24; // khớp padding của .canvas-area trong App.css
+const VIEW_KEY = "editor-actual-size"; // "1" = lần trước đang xem 1:1
 const DEFAULT_HL_THICKNESS = 20;
 // Bán kính làm mờ mặc định: đủ để chữ cỡ thường không đọc lại được.
 const DEFAULT_BLUR = 14;
@@ -78,6 +79,8 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
   const [title, setTitle] = useState(initialTitle ?? "");
   // Kích thước vùng canvas, do ResizeObserver đo được (0 = chưa đo lần nào)
   const [area, setArea] = useState({ w: 0, h: 0 });
+  // Xem ảnh đúng 1:1 (cuộn được) thay vì thu vừa khung. Nhớ cho lần chụp sau.
+  const [actualSize, setActualSize] = useState(() => localStorage.getItem(VIEW_KEY) === "1");
   const canvasAreaRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const appliedInit = useRef(false);
@@ -150,8 +153,10 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
     const el = canvasAreaRef.current;
     if (!el) return;
     const apply = () => {
-      const w = el.clientWidth;
-      const h = el.clientHeight;
+      // offset* chứ không phải client*: xem 1:1 sinh thanh cuộn, client* sẽ hụt đi bề dày của nó
+      // và kéo theo cả tỉ lệ vừa khung lẫn chú thích xê dịch.
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
       setArea((prev) => (Math.abs(prev.w - w) < 1 && Math.abs(prev.h - h) < 1 ? prev : { w, h }));
     };
     apply();
@@ -276,14 +281,41 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
   // đi các hằng số chiều cao: trước đây TOOLBAR_H = 56 trong khi thanh công cụ thật cao
   // 60px, lại không trừ dòng gợi ý phía dưới, nên ảnh luôn hơi quá khổ và sinh thanh cuộn
   // — càng lộ khi cửa sổ nhỏ. Đo trực tiếp thì mọi hàng phụ hiện/ẩn đều tự vào đúng chỗ.
+  // 1:1 tính theo điểm ảnh MÀN HÌNH: Windows phóng 125% thì 1920px ảnh chỉ là 1536 CSS px. Kéo cửa
+  // sổ sang màn có scale khác cũng đổi cỡ khung nên lần vẽ lại đó đọc được số mới.
+  const dpr = window.devicePixelRatio || 1;
   const fit = useMemo(() => {
     if (!img || area.w === 0 || area.h === 0) return { scale: 1, w: 0, h: 0 };
     const maxW = area.w - PADDING * 2;
     const maxH = area.h - PADDING * 2;
     if (maxW <= 0 || maxH <= 0) return { scale: 1, w: 0, h: 0 };
-    const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+    const scale = Math.min(maxW / img.width, maxH / img.height, 1 / dpr);
     return { scale, w: img.width * scale, h: img.height * scale };
-  }, [img, area]);
+  }, [img, area, dpr]);
+
+  // Khung nhìn. Chú thích LUÔN nằm trong hệ toạ độ "vừa khung" (fit); xem 1:1 chỉ phóng cả Stage
+  // lên `zoom` lần. Nhờ vậy cỡ chữ, độ dày nét so với ảnh không đổi theo mức xem — vẽ ở mức nào,
+  // lưu ở mức nào thì ảnh ra cũng như nhau.
+  const shrunk = fit.w > 0 && fit.scale < 1 / dpr;
+  const view =
+    !img || fit.w === 0 || (shrunk && !actualSize)
+      ? { w: fit.w, h: fit.h, zoom: 1 }
+      : { w: ratioFor(img.width, dpr), h: ratioFor(img.height, dpr), zoom: shrunk ? 1 / dpr / fit.scale : 1 };
+
+  function toggleActualSize() {
+    const next = !actualSize;
+    setActualSize(next);
+    try { localStorage.setItem(VIEW_KEY, next ? "1" : "0"); } catch {}
+  }
+
+  // Vừa chuyển sang 1:1 → đứng ở giữa ảnh, như phóng to từ tâm.
+  const zoomed = view.zoom > 1;
+  useLayoutEffect(() => {
+    const el = canvasAreaRef.current;
+    if (!el || !zoomed) return;
+    el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+    el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+  }, [zoomed]);
 
   // Nạp annotate cũ khi mở để SỬA (toạ độ gốc → toạ độ hiển thị)
   useEffect(() => {
@@ -524,8 +556,7 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
     overlays.forEach((n) => n.visible(false));
     if (tr || overlays.length) stage.getLayers().forEach((l) => l.batchDraw());
     try {
-      const pixelRatio = 1 / fit.scale; // xuất đúng độ phân giải gốc
-      return stage.toDataURL({ mimeType: "image/png", pixelRatio });
+      return stage.toDataURL({ mimeType: "image/png", pixelRatio: exportRatio(stage, img) });
     } finally {
       if (tr && trVisible) tr.visible(true);
       overlays.forEach((n) => n.visible(true));
@@ -636,8 +667,7 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     await new Promise((r) => requestAnimationFrame(() => r(null)));
 
-    const pixelRatio = 1 / fit.scale; // xuất đúng độ phân giải gốc
-    const blob = flattenStage(stageRef.current, pixelRatio, webpQuality(imageQuality, screenHeight));
+    const blob = flattenStage(stageRef.current, exportRatio(stageRef.current, img), webpQuality(imageQuality, screenHeight));
 
     // Quy đổi toạ độ về kích thước ảnh gốc
     const s = fit.scale;
@@ -738,6 +768,9 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
         onScanQr={scanQr}
         onSaveLocal={saveToDisk}
         savingLocal={savingLocal}
+        actualSize={actualSize}
+        onToggleActualSize={toggleActualSize}
+        shownPct={shrunk ? Math.round(fit.scale * dpr * 100) : 100}
         onUndo={undo}
         onRedo={redo}
         canUndo={canUndo}
@@ -759,12 +792,23 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
         setBlurStrength={changeBlurStrength}
         pickedColor={pickedColor}
       />
-      <div className="canvas-area" ref={canvasAreaRef}>
+      <div
+        className="canvas-area"
+        ref={canvasAreaRef}
+        // Ô gõ ghi chú neo theo cửa sổ, cuộn ảnh đi là nó lơ lửng sai chỗ → chốt chữ luôn.
+        onScroll={() => {
+          const el = document.activeElement;
+          if (el instanceof HTMLTextAreaElement && el.classList.contains("note-edit-input")) el.blur();
+        }}
+      >
         {img && (
           <AnnotateCanvas
             image={img}
             width={fit.w}
             height={fit.h}
+            viewWidth={view.w}
+            viewHeight={view.h}
+            zoom={view.zoom}
             color={COLOR}
             tool={tool}
             setTool={setTool}

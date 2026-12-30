@@ -25,6 +25,13 @@ interface Props {
   setShapes: React.Dispatch<React.SetStateAction<Shape[]>>;
   measures: Measure[];
   setMeasures: React.Dispatch<React.SetStateAction<Measure[]>>;
+  /** Cỡ Stage thật trên màn hình và số lần phóng so với width/height. Xem 1:1 thì zoom > 1; mọi
+   *  toạ độ trong file này vẫn tính theo width/height, chỉ Stage tự phóng lên. Riêng nét có
+   *  strokeScaleEnabled={false} không phóng theo Stage, phải tự nhân zoom — thiếu là ảnh lưu lúc
+   *  đang xem 1:1 có nét mảnh hơn. */
+  viewWidth: number;
+  viewHeight: number;
+  zoom: number;
   /** Tỉ lệ hiển thị ảnh (fit.scale) — để đổi số đo về pixel ảnh GỐC */
   scale: number;
   /** Màu + độ dày + độ đậm của bút tô sáng đang chọn trên thanh công cụ */
@@ -230,10 +237,11 @@ function BlurRegion({
 // KHÔNG kéo thả được — thước gắn với đúng chỗ đã đo, xê dịch đi là nhãn nói dối. Nhưng
 // phải bấm chọn được (hitStrokeWidth nới rộng vì nét chỉ 2px) để còn xoá được về sau.
 function MeasureShape({
-  m, scale, selected, interactive, onSelect,
+  m, scale, zoom, selected, interactive, onSelect,
 }: {
   m: Measure;
   scale: number;
+  zoom: number;
   selected: boolean;
   interactive: boolean;
   onSelect: () => void;
@@ -246,7 +254,7 @@ function MeasureShape({
   const nx = -dy / len;
   const ny = dx / len;
   const mid = { x: (m.x1 + m.x2) / 2, y: (m.y1 + m.y2) / 2 };
-  const width = selected ? 2.5 : 2;
+  const width = (selected ? 2.5 : 2) * zoom;
   return (
     <>
       <KArrow
@@ -258,7 +266,7 @@ function MeasureShape({
         pointerLength={9}
         pointerWidth={7}
         strokeScaleEnabled={false}
-        dash={selected ? [7, 4] : undefined}
+        dash={selected ? [7 * zoom, 4 * zoom] : undefined}
         listening={interactive}
         hitStrokeWidth={14}
         onMouseDown={(e) => {
@@ -299,7 +307,7 @@ export function AnnotateCanvas(props: Props) {
   const {
     image, width, height, color, tool, setTool,
     stepNext, setStepNext, stepWithText, blurStrength, onPickColor,
-    shapes, setShapes, measures, setMeasures, scale,
+    shapes, setShapes, measures, setMeasures, scale, viewWidth, viewHeight, zoom,
     highlightColor, highlightThickness, highlightOpacity, highlights, setHighlights,
     boxes, setBoxes, arrows, setArrows, steps, setSteps, notes, setNotes, selectedIds, setSelectedIds, stageRef,
   } = props;
@@ -349,7 +357,7 @@ export function AnnotateCanvas(props: Props) {
     openedAt.current = performance.now();
     setDraft(text);
     draftRef.current = text;
-    setEditing({ id, kind, left: rect.left + stageX, top: rect.top + stageY });
+    setEditing({ id, kind, left: rect.left + stageX * zoom, top: rect.top + stageY * zoom });
   }
 
   // Bảo đảm ô nhập được focus sau khi hiện (autoFocus có thể bị click trên canvas cướp mất)
@@ -442,7 +450,7 @@ export function AnnotateCanvas(props: Props) {
   function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
     const stage = e.target.getStage();
     if (!stage) return;
-    const pos = stage.getPointerPosition();
+    const pos = stage.getRelativePointerPosition();
     if (!pos) return;
 
     if (tool === "box") {
@@ -546,7 +554,7 @@ export function AnnotateCanvas(props: Props) {
 
   function onMouseMove(e: Konva.KonvaEventObject<MouseEvent>) {
     const stage = e.target.getStage();
-    const pos = stage?.getPointerPosition();
+    const pos = stage?.getRelativePointerPosition();
     if (!pos) return;
 
     // Đang kéo tô chọn vùng: không có nét vẽ nào chạy song song nên xử lý xong là thoát.
@@ -721,8 +729,10 @@ export function AnnotateCanvas(props: Props) {
     <>
     <Stage
       ref={stageRef}
-      width={width}
-      height={height}
+      width={viewWidth}
+      height={viewHeight}
+      scaleX={zoom}
+      scaleY={zoom}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
@@ -765,8 +775,8 @@ export function AnnotateCanvas(props: Props) {
             fill={h.color}
             opacity={h.opacity}
             stroke={h.id === selectedId ? "#1f2937" : undefined}
-            strokeWidth={h.id === selectedId ? 1 : 0}
-            dash={h.id === selectedId ? [4, 3] : undefined}
+            strokeWidth={h.id === selectedId ? zoom : 0}
+            dash={h.id === selectedId ? [4 * zoom, 3 * zoom] : undefined}
             strokeScaleEnabled={false}
             draggable={tool === "select"}
             onMouseDown={(e) => {
@@ -813,7 +823,7 @@ export function AnnotateCanvas(props: Props) {
             width={b.w}
             height={b.h}
             stroke={b.color}
-            strokeWidth={3}
+            strokeWidth={3 * zoom}
             strokeScaleEnabled={false}
             fill="transparent"
             draggable={tool === "select"}
@@ -857,7 +867,7 @@ export function AnnotateCanvas(props: Props) {
             setSelectedId(s.id);
           };
           const selected = s.id === selectedId;
-          const stroke = selected ? 4 : 3;
+          const stroke = (selected ? 4 : 3) * zoom;
 
           if (s.kind === "ellipse") {
             return (
@@ -894,7 +904,7 @@ export function AnnotateCanvas(props: Props) {
               key={s.id}
               points={points}
               stroke={s.color}
-              strokeWidth={s.kind === "pen" ? (selected ? s.width + 1 : s.width) : stroke}
+              strokeWidth={s.kind === "pen" ? (selected ? s.width + 1 : s.width) * zoom : stroke}
               lineCap="round"
               lineJoin="round"
               // Làm mượt nét vẽ tay; đường thẳng phải để 0 nếu không hai đầu bị uốn.
@@ -936,7 +946,7 @@ export function AnnotateCanvas(props: Props) {
             y={a.y1}
             points={[0, 0, a.x2 - a.x1, a.y2 - a.y1]}
             stroke={a.color}
-            strokeWidth={a.id === selectedId ? 5 : 3}
+            strokeWidth={(a.id === selectedId ? 5 : 3) * zoom}
             fill={a.color}
             pointerLength={14}
             pointerWidth={10}
@@ -1045,6 +1055,7 @@ export function AnnotateCanvas(props: Props) {
             key={m.id}
             m={m}
             scale={scale}
+            zoom={zoom}
             selected={m.id === selectedId}
             interactive={tool === "select"}
             onSelect={() => setSelectedId(m.id)}

@@ -44,7 +44,24 @@ export function webpQuality(tier: number, screenH: number | null = null): number
   return LOSSLESS;
 }
 
-// pixelRatio = ảnh gốc / ảnh hiển thị → xuất đúng độ phân giải gốc.
+/**
+ * Tỉ lệ r để `size` × r ra ĐỦ `target` pixel. Chia thẳng thì có lúc nhân lại chỉ được
+ * 1919,9999999999998: canvas cắt phần lẻ còn 1919, rồi Konva kéo nó ra lại 1920 — cả ảnh bị nội
+ * suy và chữ nhoè. Lỗi này từng dính ~14–22% cỡ cửa sổ / vùng chụp, kể cả khi chọn Native. Nhích
+ * từng nấc nhỏ nhất của số thực thì đủ pixel mà sai số vẫn bằng không trên thực tế.
+ */
+export function ratioFor(target: number, size: number): number {
+  let r = target / size;
+  while (size * r < target) r += r * Number.EPSILON;
+  return r;
+}
+
+/** pixelRatio để xuất Stage đang hiển thị ra đúng độ phân giải ảnh gốc, đủ cả hai chiều. */
+export function exportRatio(stage: Konva.Stage, img: HTMLImageElement): number {
+  return Math.max(ratioFor(img.width, stage.width()), ratioFor(img.height, stage.height()));
+}
+
+// pixelRatio lấy từ exportRatio → xuất đúng độ phân giải gốc.
 export function flattenStage(stage: Konva.Stage, pixelRatio: number, quality: number): Blob {
   const blob = dataUrlToBlob(stage.toDataURL({ mimeType: "image/webp", quality, pixelRatio }));
   const cap = losslessCap(stage.width() * stage.height() * pixelRatio * pixelRatio);

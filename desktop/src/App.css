@@ -905,9 +905,12 @@ kbd {
 }
 
 /* ── Màn hình hẹp ───────────────────────────────────────────────
-   Hàng công cụ có 10 nút; đủ nhãn thì cần ~1500px, mà cửa sổ mặc định chỉ 980px.
+   Hàng công cụ đủ nhãn thì cần ~1600px, thu gọn nút thì ~1350px, mà cửa sổ mặc định chỉ 980px.
    Thu dần theo ba mức thay vì để nút tràn ra ngoài. */
-@media (max-width: 1500px) {
+@media (max-width: 1620px) {
+  .toolbar .tb-txt--wide {
+    display: none;
+  }
   .toolbar {
     gap: 0.3rem;
     padding: 0 0.5rem;
@@ -918,7 +921,7 @@ kbd {
   }
 }
 /* Còn icon + tooltip. Mọi nút đều có title nên vẫn biết nút nào làm gì. */
-@media (max-width: 1180px) {
+@media (max-width: 1360px) {
   .toolbar .tb-txt {
     display: none;
   }
@@ -936,11 +939,15 @@ kbd {
 .canvas-area {
   flex: 1;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
   background: #1e293b;
   padding: 24px;
+}
+/* margin:auto chứ không canh giữa bằng flex: xem 1:1 ảnh tràn khung, canh giữa sẽ đẩy phần tràn ra
+   mép trái / trên và không cuộn tới được. */
+.canvas-area > div {
+  flex: none;
+  margin: auto;
 }
 
 /* Ô nhập ghi chú hiện ngay tại vị trí note */

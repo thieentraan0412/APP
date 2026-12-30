@@ -2,7 +2,7 @@ import type { ReactNode, SVGProps } from "react";
 
 // Bộ icon của hàng công cụ. Trước đây mỗi nút dùng một ký tự Unicode (▭ ◯ ▨ ▦ 🏷 🎨):
 // cỡ và độ đậm mỗi ký tự một kiểu, emoji thì ra màu còn ký tự hình học thì nét mảnh — nhìn
-// rời rạc. Tệ hơn: dưới 1180px nhãn chữ bị ẩn nên chỉ còn icon, mà ▨ (che mờ) với ▦ (QR)
+// rời rạc. Tệ hơn: dưới 1360px nhãn chữ bị ẩn nên chỉ còn icon, mà ▨ (che mờ) với ▦ (QR)
 // gần như giống hệt nhau. Vẽ lại bằng SVG cùng lưới 24×24, cùng nét 1.8, cùng cỡ 18px.
 
 const SIZE = 18;

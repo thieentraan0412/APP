@@ -35,6 +35,8 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
 - Hút màu từ ảnh
 - Quét mã QR trong ảnh (hoặc quét thẳng từ màn hình)
 - Chọn / di chuyển / xoá phần tử; kéo tô một vùng để chọn và xoá cả loạt
+- Nút **1:1** để xem ảnh đúng kích thước thật khi đang chú thích (ảnh lớn hơn khung vốn bị thu nhỏ
+  nên chữ mờ); app nhớ lựa chọn cho lần chụp sau. Mức xem không ảnh hưởng tới ảnh lưu ra
 - Hoàn tác `Ctrl + Z`, làm lại `Ctrl + Y`
 - Đặt tiêu đề cho mục trước khi lưu
 - Sửa lại chú thích của ảnh đã đăng (ảnh gốc vẫn được giữ)
@@ -48,8 +50,6 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
 - Lưu file vào máy thay vì đăng lên cloud — cả ảnh (nút **Lưu vào máy** cạnh nút Lưu, hoặc
   `Ctrl + Shift + S`) lẫn video
 
-## 4. Thư viện
-
 ### Ghi bug rồi dán sang Excel / Google Sheets
 
 - Lưu ảnh / video xong, form nhập bug hiện ngay dưới link; ô link tự điền, các ô khác trống lại
@@ -62,6 +62,8 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
   nhiều dòng / tiêu đề / link tự điền; đặt giá trị **Điền sẵn** (mặc định Tester = `Thien`).
   Kiểu *Tiêu đề* lấy tiêu đề đã gõ cho ảnh / video, vào form vẫn sửa được
 - Dữ liệu nằm trên máy đang dùng, không gửi lên server
+
+## 4. Thư viện
 
 - Xem toàn bộ ảnh / video đã đăng
 - Tìm theo tiêu đề, lọc theo thời gian và theo loại (ảnh / video)
