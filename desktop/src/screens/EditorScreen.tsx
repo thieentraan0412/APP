@@ -28,7 +28,6 @@ type ClipItem =
 
 const COLOR = "#ff2d2d"; // màu khung + note (đỏ)
 const PADDING = 24; // khớp padding của .canvas-area trong App.css
-const VIEW_KEY = "editor-actual-size"; // "1" = lần trước đang xem 1:1
 const DEFAULT_HL_THICKNESS = 20;
 // Bán kính làm mờ mặc định: đủ để chữ cỡ thường không đọc lại được.
 const DEFAULT_BLUR = 14;
@@ -79,8 +78,9 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
   const [title, setTitle] = useState(initialTitle ?? "");
   // Kích thước vùng canvas, do ResizeObserver đo được (0 = chưa đo lần nào)
   const [area, setArea] = useState({ w: 0, h: 0 });
-  // Xem ảnh đúng 1:1 (cuộn được) thay vì thu vừa khung. Nhớ cho lần chụp sau.
-  const [actualSize, setActualSize] = useState(() => localStorage.getItem(VIEW_KEY) === "1");
+  // Xem ảnh đúng 1:1 (cuộn được) thay vì thu vừa khung. KHÔNG nhớ sang ảnh sau: ảnh nào mở ra
+  // cũng phải thấy trọn vẹn trước, nhớ 1:1 thì chụp toàn màn hình chỉ hiện được một góc.
+  const [actualSize, setActualSize] = useState(false);
   const canvasAreaRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const appliedInit = useRef(false);
@@ -303,9 +303,7 @@ export function EditorScreen({ imageDataUrl, initialAnnotations, initialTitle, o
       : { w: ratioFor(img.width, dpr), h: ratioFor(img.height, dpr), zoom: shrunk ? 1 / dpr / fit.scale : 1 };
 
   function toggleActualSize() {
-    const next = !actualSize;
-    setActualSize(next);
-    try { localStorage.setItem(VIEW_KEY, next ? "1" : "0"); } catch {}
+    setActualSize((v) => !v);
   }
 
   // Vừa chuyển sang 1:1 → đứng ở giữa ảnh, như phóng to từ tâm.

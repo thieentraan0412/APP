@@ -36,7 +36,7 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
 - Quét mã QR trong ảnh (hoặc quét thẳng từ màn hình)
 - Chọn / di chuyển / xoá phần tử; kéo tô một vùng để chọn và xoá cả loạt
 - Nút **1:1** để xem ảnh đúng kích thước thật khi đang chú thích (ảnh lớn hơn khung vốn bị thu nhỏ
-  nên chữ mờ); app nhớ lựa chọn cho lần chụp sau. Mức xem không ảnh hưởng tới ảnh lưu ra
+  nên chữ mờ); ảnh mới luôn mở ở mức vừa khung. Mức xem không ảnh hưởng tới ảnh lưu ra
 - Hoàn tác `Ctrl + Z`, làm lại `Ctrl + Y`
 - Đặt tiêu đề cho mục trước khi lưu
 - Sửa lại chú thích của ảnh đã đăng (ảnh gốc vẫn được giữ)
