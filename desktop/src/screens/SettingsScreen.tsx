@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { webpQuality } from "../lib/flatten";
+import { BugColumnsCard } from "../components/BugColumnsCard";
+import type { BugColumn } from "../lib/bugsheet";
 
 interface Props {
   capture: string;
@@ -18,6 +20,11 @@ interface Props {
   /** [rộng, cao] màn hình chính (nguồn ảnh chụp) rồi [rộng, cao] cả virtual desktop
    *  (nguồn video toàn màn hình), px vật lý. null = chưa đọc được. */
   captureSizes: [number, number, number, number] | null;
+  /** Các cột của form bug (dán sang Excel) — xem components/BugColumnsCard.tsx. */
+  bugColumns: BugColumn[];
+  onBugColumnsChange: (next: BugColumn[]) => void;
+  onRemoveBugColumn: (col: BugColumn) => void;
+  onResetBugColumns: () => void;
   onBack: () => void;
   onCheckUpdate: () => void;
   updateChecking: boolean;
@@ -256,7 +263,7 @@ const DEFAULT_KEYS: Keys = {
   regionRecord: "Control+Shift+4",
 };
 
-export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
+export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, bugColumns, onBugColumnsChange, onRemoveBugColumn, onResetBugColumns, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
   const [keys, setKeys] = useState<Keys>({ capture, record, region, pause, regionRecord });
   const [saving, setSaving] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -357,7 +364,7 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
         <header className="settings-header">
           <div>
             <h2>Cài đặt</h2>
-            <p className="settings-subtitle">Tuỳ chỉnh phím tắt, cập nhật và tài khoản</p>
+            <p className="settings-subtitle">Tuỳ chỉnh phím tắt, chất lượng, cột bug, cập nhật và tài khoản</p>
           </div>
           <button className="settings-back" onClick={onBack}>← Trang chính</button>
         </header>
@@ -431,6 +438,14 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
             </span>
           </div>
         </section>
+
+        {/* Cột bug để dán vào Excel */}
+        <BugColumnsCard
+          columns={bugColumns}
+          onChange={onBugColumnsChange}
+          onRemove={onRemoveBugColumn}
+          onReset={onResetBugColumns}
+        />
 
         {/* Khởi động cùng máy */}
         <section className="settings-card">

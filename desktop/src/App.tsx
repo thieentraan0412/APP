@@ -61,9 +61,12 @@ import { checkForUpdate, applyUpdate, type Update } from "./lib/updater";
 import { getVersion } from "@tauri-apps/api/app";
 import { save as saveDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ImagePreview } from "./components/ImagePreview";
+import { BugForm } from "./components/BugForm";
+import { BugsScreen } from "./screens/BugsScreen";
+import { useBugSheet, rowsToTsv, columnName, DEFAULT_BUG_COLUMNS, type BugColumn, type BugRow } from "./lib/bugsheet";
 import "./App.css";
 
-type Screen = "home" | "editor" | "result" | "library" | "settings" | "usage" | "data";
+type Screen = "home" | "editor" | "result" | "library" | "settings" | "usage" | "data" | "bugs";
 
 const DEFAULT_SHORTCUTS = { capture: "Control+Shift+1", record: "Control+Shift+2", region: "Control+Shift+3", pause: "Control+Shift+H", regionRecord: "Control+Shift+4" };
 // Chất lượng = chiều CAO ĐÍCH của file (720 / 1080 / 1440 / 2160). Mặc định do Rust quyết theo
@@ -125,10 +128,10 @@ function assertDecodes(dataUrl: string): Promise<void> {
   });
 }
 
-function GlobalSidebar({ screen, onHome, onCapture, onRegionCapture, onQrScan, onRecord, onRegionRecord, onImport, importing, onData, onUsage, onSettings, recording, usageWarnings }: {
+function GlobalSidebar({ screen, onHome, onCapture, onRegionCapture, onQrScan, onRecord, onRegionRecord, onImport, importing, onBugs, onData, onUsage, onSettings, recording, usageWarnings }: {
   screen: Screen; onHome: () => void; onCapture: () => void; onRegionCapture: () => void; onQrScan: () => void; onRecord: () => void;
   onRegionRecord: () => void; onImport: () => void; importing: boolean;
-  onData: () => void; onUsage: () => void; onSettings: () => void; recording: boolean; usageWarnings: string[];
+  onBugs: () => void; onData: () => void; onUsage: () => void; onSettings: () => void; recording: boolean; usageWarnings: string[];
 }) {
   const hasWarn = usageWarnings.length > 0;
   return (
@@ -168,6 +171,9 @@ function GlobalSidebar({ screen, onHome, onCapture, onRegionCapture, onQrScan, o
         </svg>
       </button>
       <div className="lib-spacer"/>
+      <button className={`lib-tool${screen === "bugs" ? " lib-tool--active" : ""}`} onClick={onBugs} title="Danh sách bug (copy sang Excel)">
+        <svg {...SidebarS}><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/></svg>
+      </button>
       <button className={`lib-tool${screen === "data" ? " lib-tool--active" : ""}`} onClick={onData} title="Quản lý dữ liệu">
         <svg {...SidebarS}><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>
       </button>
@@ -349,6 +355,9 @@ function App() {
   const [libError, setLibError] = useState<string | null>(null);
   const [imgVersions, setImgVersions] = useState<Record<string, number>>(loadImgVersions);
 
+  // Các cột bug + dòng đã nhập cho từng ảnh / video, để dán sang Excel
+  const bugs = useBugSheet(showToast);
+
   const screenRef = useRef<Screen>("library");
   useEffect(() => { screenRef.current = screen; }, [screen]);
   const libRetry = useRef(0); // đếm lần tự thử lại khi tải thư viện thất bại (mạng chập chờn)
@@ -362,6 +371,9 @@ function App() {
   useEffect(() => {
     async function handlePaste(e: ClipboardEvent) {
       if (screenRef.current === "editor") return;
+      // Đang dán CHỮ vào một ô nhập thì để yên. Copy ô từ Excel bỏ vào clipboard cả chữ lẫn ảnh
+      // chụp của ô đó — không chặn ở đây thì dán vào form bug lại nhảy sang trình chỉnh sửa ảnh.
+      if ((e.target as Element | null)?.closest?.("input, textarea") && e.clipboardData?.types.includes("text/plain")) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of Array.from(items)) {
@@ -793,6 +805,7 @@ function App() {
       const { id, url } = await uploadImage(flattened, original, annotations, title);
       setResultId(id);
       setLink(url);
+      bugs.fillTitle(id, url, title);
       try {
         await writeText(url);
         setCopied(true);
@@ -932,6 +945,7 @@ function App() {
       const { id, url } = await uploadVideo(blob);
       setResultId(id);
       setLink(url);
+      bugs.fillTitle(id, url, titleToSave);
       videoPendingRef.current = null;
       invoke("remove_temp", { path }).catch(() => {});
       if (titleToSave) {
@@ -1396,11 +1410,12 @@ function App() {
   async function onDeleteItem(id: string) {
     return new Promise<void>((resolve) => {
       setConfirm({
-        message: "Xoá nội dung này? Không thể hoàn tác.",
+        message: "Xoá nội dung này? Không thể hoàn tác." + bugLossNote([id]),
         onConfirm: async () => {
           setConfirm(null);
           try {
             await deleteItem(id);
+            bugs.dropUncopied([id]);
             setLibItems((prev) => prev.filter((x) => x.id !== id));
             pruneImgVersion(id);
             showToast("Đã xoá");
@@ -1418,7 +1433,7 @@ function App() {
     if (ids.length === 0) return false;
     return new Promise<boolean>((resolve) => {
       setConfirm({
-        message: `Xoá ${ids.length} nội dung đã chọn? Không thể hoàn tác.`,
+        message: `Xoá ${ids.length} nội dung đã chọn? Không thể hoàn tác.` + bugLossNote(ids),
         onCancel: () => resolve(false),
         onConfirm: async () => {
           setConfirm(null);
@@ -1426,6 +1441,7 @@ function App() {
           const okIds = ids.filter((_, i) => results[i].status === "fulfilled");
           const failed = ids.length - okIds.length;
           if (okIds.length) {
+            bugs.dropUncopied(okIds);
             const okSet = new Set(okIds);
             setLibItems((prev) => prev.filter((x) => !okSet.has(x.id)));
             setImgVersions((prev) => {
@@ -1458,6 +1474,46 @@ function App() {
   async function copyUrl(url: string) {
     await writeText(url);
     showToast("Đã copy link");
+  }
+
+  // ── Bug → Excel ────────────────────────────────────────────
+  async function copyBugRows(rows: BugRow[]) {
+    try {
+      await writeText(rowsToTsv(bugs.columns, rows));
+    } catch (err) {
+      showToast("Không copy được: " + String(err)); // chưa vào clipboard thì không được đánh dấu "Đã copy"
+      return;
+    }
+    bugs.markCopied(rows);
+    showToast(`Đã copy ${rows.length} dòng — dán vào ô ở cột “${columnName(bugs.columns[0], 0)}”`);
+  }
+
+  async function deleteBugRow(row: BugRow) {
+    if (await askConfirm("Xoá dòng bug này khỏi danh sách? Ảnh / video và link chia sẻ vẫn giữ nguyên.")) bugs.removeRow(row.id);
+  }
+
+  /** Câu cảnh báo thêm khi xoá ảnh / video đang có dòng bug chưa copy (link trong dòng sẽ chết). */
+  function bugLossNote(ids: string[]): string {
+    const n = bugs.uncopiedCount(ids);
+    return n > 0 ? ` ${n} dòng bug chưa copy đi kèm cũng bị xoá.` : "";
+  }
+
+  async function removeBugColumn(col: BugColumn) {
+    const used = bugs.rows.filter((r) => (r.values[col.id] ?? "").trim() !== "").length;
+    if (col.kind !== "link" && used > 0) {
+      const name = columnName(col, bugs.columns.indexOf(col));
+      const ok = await askConfirm(`Xoá cột “${name}”? ${used} dòng đã nhập cột này sẽ không còn hiện và không copy được phần đó nữa.`);
+      if (!ok) return;
+    }
+    bugs.setColumns((prev) => prev.filter((c) => c.id !== col.id));
+  }
+
+  async function resetBugColumns() {
+    const ok = await askConfirm(
+      `Đưa về ${DEFAULT_BUG_COLUMNS.length} cột mặc định (${DEFAULT_BUG_COLUMNS.map((c) => c.name).join(", ")})? Các cột bạn tự thêm sẽ bị bỏ.`,
+      { confirmLabel: "Khôi phục mặc định", icon: "↺" }
+    );
+    if (ok) bugs.setColumns(DEFAULT_BUG_COLUMNS);
   }
 
   async function saveVideoTitle() {
@@ -1703,7 +1759,7 @@ function App() {
 
   const toggleRecord = () => invoke("toggle_recording_cmd").catch(() => {});
 
-  if (screen === "library" || screen === "usage" || screen === "settings" || screen === "data") {
+  if (screen === "library" || screen === "usage" || screen === "settings" || screen === "data" || screen === "bugs") {
     return (
       <div className="lib-layout">
         {/* Chuyển định dạng video có thể mất cả phút — giữ thông báo suốt lúc đó, đè lên toast thường */}
@@ -1730,6 +1786,7 @@ function App() {
           onRegionRecord={manualRegionRecord}
           onImport={importFromDisk}
           importing={importing}
+          onBugs={() => setScreen("bugs")}
           onData={openData}
           onUsage={openUsage}
           onSettings={() => setScreen("settings")}
@@ -1812,6 +1869,17 @@ function App() {
               onRefreshArchives={loadArchiveStores}
             />
           )}
+          {screen === "bugs" && (
+            <BugsScreen
+              columns={bugs.columns}
+              rows={bugs.rows}
+              onEdit={bugs.editRow}
+              onCopy={copyBugRows}
+              onDelete={deleteBugRow}
+              onOpen={(u) => openUrl(u)}
+              onConfigure={() => setScreen("settings")}
+            />
+          )}
           {screen === "settings" && (
             <SettingsScreen
               capture={shortcuts.capture}
@@ -1824,6 +1892,10 @@ function App() {
               videoQuality={quality.video}
               captureSizes={captureSizes}
               onSaveQuality={onSaveQuality}
+              bugColumns={bugs.columns}
+              onBugColumnsChange={bugs.setColumns}
+              onRemoveBugColumn={removeBugColumn}
+              onResetBugColumns={resetBugColumns}
               onBack={backHome}
               onCheckUpdate={manualCheckUpdate}
               updateChecking={updateChecking}
@@ -1967,12 +2039,24 @@ function App() {
               placeholder="Tiêu đề video (không bắt buộc)"
               value={videoTitle}
               onChange={(e) => {
+                if (resultId) bugs.fillTitle(resultId, link, e.target.value, videoTitle);
                 setVideoTitle(e.target.value);
                 setTitleSaved(false);
               }}
             />
             <button onClick={saveVideoTitle}>{titleSaved ? "Đã lưu ✓" : "Lưu tiêu đề"}</button>
           </div>
+        )}
+        {link && resultId && !uploading && (
+          <BugForm
+            key={resultId}
+            columns={bugs.columns}
+            values={bugs.formValues(resultId)}
+            link={link}
+            copied={bugs.formRow(resultId, link).copiedAt !== null}
+            onEdit={(colId, value) => bugs.editForm(resultId, link, colId, value)}
+            onCopy={() => copyBugRows([bugs.formRow(resultId, link)])}
+          />
         )}
         {uploading && <p className="hint">Đang tải {previewType === "video" ? "video" : "ảnh"} lên Cloudflare R2…</p>}
         {uploadError && <p className="error">Lỗi: {uploadError}</p>}

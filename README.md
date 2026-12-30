@@ -50,6 +50,19 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
 
 ## 4. Thư viện
 
+### Ghi bug rồi dán sang Excel / Google Sheets
+
+- Lưu ảnh / video xong, form nhập bug hiện ngay dưới link; ô link tự điền, các ô khác trống lại
+  cho mỗi lần lưu mới
+- **Copy dòng cho Excel** (`Ctrl + Enter`) rồi dán vào ô ở cột đầu tiên đã cấu hình
+  (mặc định là *Menu*): mỗi giá trị vào đúng một cột
+- **Danh sách bug** (nút trên thanh bên) giữ mọi dòng đã nhập, sửa thẳng trong ô, lọc *Chưa copy /
+  Hôm nay / Tất cả* và copy nhiều dòng một lần
+- Cài đặt → **Cột bug để dán vào Excel**: thêm, xoá, đổi tên, đổi thứ tự cột; chọn kiểu một dòng /
+  nhiều dòng / tiêu đề / link tự điền; đặt giá trị **Điền sẵn** (mặc định Tester = `Thien`).
+  Kiểu *Tiêu đề* lấy tiêu đề đã gõ cho ảnh / video, vào form vẫn sửa được
+- Dữ liệu nằm trên máy đang dùng, không gửi lên server
+
 - Xem toàn bộ ảnh / video đã đăng
 - Tìm theo tiêu đề, lọc theo thời gian và theo loại (ảnh / video)
 - Copy link, mở link, đổi tiêu đề, sửa lại chú thích
