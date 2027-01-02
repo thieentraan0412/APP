@@ -39,7 +39,7 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
             Lưu ảnh / video xong, app hiện form với đúng các cột này. Xếp thứ tự giống sheet của bạn thì
             copy một lần là dán khớp từng ô. Mỗi lần lưu mới, form trống lại từ đầu, trừ link và các cột có “Điền sẵn”. Kiểu “Tiêu đề” lấy tiêu
             đề bạn gõ cho ảnh / video, vào form vẫn sửa được.
-            Cột có AI “Viết lại” thì đặt được layout riêng: chữ trong [ ] là chỗ AI điền, phần còn lại giữ nguyên.
+            Cột có AI “Viết lại” thì đặt được layout riêng: chữ trong [ ] là chỗ AI điền, phần còn lại giữ nguyên. Kết quả luôn viết thường, chỉ hoa chữ cái đầu mỗi phần.
             “Điền khi trống” đề xuất một giá trị bạn từng nhập, không đặt tên mới.
           </p>
         </div>

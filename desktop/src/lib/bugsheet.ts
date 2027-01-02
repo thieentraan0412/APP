@@ -27,7 +27,7 @@ export interface BugColumn {
 }
 
 export const LAYOUT_MAX = 500; // khớp MAX_LAYOUT_CHARS trong worker/src/ai.ts
-export const BUG_LAYOUT = "1. [BƯỚC 1] --> 2. [BƯỚC 2] --> LỖI: [LỖI GẶP PHẢI] --> CẦN FIX: [CẦN SỬA GÌ]";
+export const BUG_LAYOUT = "1. [Bước 1] --> 2. [Bước 2] --> Lỗi: [Lỗi gặp phải] --> Cần fix: [Cần sửa gì]";
 
 export function usesAi(col: BugColumn): boolean {
   return col.ai && col.kind !== "link";
