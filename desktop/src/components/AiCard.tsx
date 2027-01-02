@@ -23,7 +23,7 @@ export function AiCard({ prefs, onChange, usage }: Props) {
         <div className="settings-card-heading">
           <h3 className="settings-card-title">AI viết lại nội dung</h3>
           <p className="settings-card-desc">
-            Sửa câu chữ trong form bug cho gọn, đúng chính tả. Chỉ gửi chữ của các cột có “Viết lại”
+            Sửa câu chữ trong form bug và Danh sách bug cho gọn, đúng chính tả. Chỉ gửi chữ của các cột có “Viết lại”
             và, khi bật tự điền, giá trị cũ của các cột có “Điền khi trống”; ảnh, video và link không bao giờ được gửi.
           </p>
         </div>

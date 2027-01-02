@@ -1,5 +1,7 @@
-import { useState } from "react";
-import { cellValue, columnName, type BugColumn, type BugRow } from "../lib/bugsheet";
+import { Fragment, useState } from "react";
+import { cellValue, columnName, isMultiline, type BugColumn, type BugRow } from "../lib/bugsheet";
+import { useRewrite, type AiOptions } from "../lib/useRewrite";
+import { AiReview } from "../components/AiReview";
 
 interface Props {
   columns: BugColumn[];
@@ -9,6 +11,10 @@ interface Props {
   onDelete: (row: BugRow) => void;
   onOpen: (url: string) => void;
   onConfigure: () => void;
+  /** null = AI đang tắt trên máy này → không hiện nút. */
+  ai: AiOptions | null;
+  /** Vừa gọi AI xong (được hay không) → số lượt đã dùng đổi. */
+  onAiUsed: () => void;
 }
 
 type Filter = "pending" | "today" | "all";
@@ -28,8 +34,10 @@ function isToday(ms: number): boolean {
   return new Date(ms).toDateString() === new Date().toDateString();
 }
 
-export function BugsScreen({ columns, rows, onEdit, onCopy, onDelete, onOpen, onConfigure }: Props) {
+export function BugsScreen({ columns, rows, onEdit, onCopy, onDelete, onOpen, onConfigure, ai, onAiUsed }: Props) {
   const [filter, setFilter] = useState<Filter>("pending");
+  // Giữ ở đây chứ không theo từng dòng: đổi bộ lọc không làm mất bản AI vừa viết.
+  const rewrite = useRewrite({ columns, rows, ai, onAiUsed });
 
   // Giữ nguyên thứ tự nhập (cũ trước, mới sau) để dán ra sheet đúng trình tự tìm thấy bug.
   const groups: Record<Filter, BugRow[]> = {
@@ -72,7 +80,13 @@ export function BugsScreen({ columns, rows, onEdit, onCopy, onDelete, onOpen, on
                   </button>
                 ))}
               </div>
-              <span className="bug-note">Bấm vào ô để sửa, tự lưu trên máy này</span>
+              <span className="bug-note" role="status">
+                {rewrite.anyBusy
+                  ? "AI đang viết lại… bạn vẫn sửa tiếp được"
+                  : ai?.nearlyOut && rewrite.available
+                    ? "Sắp hết lượt AI hôm nay"
+                    : "Bấm vào ô để sửa, tự lưu trên máy này"}
+              </span>
             </div>
 
             {shown.length === 0 ? (
@@ -86,47 +100,90 @@ export function BugsScreen({ columns, rows, onEdit, onCopy, onDelete, onOpen, on
                   <thead>
                     <tr>
                       {columns.map((c, i) => (
-                        <th key={c.id} scope="col" className={c.kind === "long" ? "bug-col--long" : undefined}>{columnName(c, i)}</th>
+                        <th key={c.id} scope="col" className={isMultiline(c) ? "bug-col--long" : undefined}>{columnName(c, i)}</th>
                       ))}
                       <th scope="col" className="bug-col--tools"><span className="sr-only">Thao tác</span></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {shown.map((r) => (
-                      <tr key={r.id}>
-                        {columns.map((c, i) => (
-                          <td key={c.id}>
-                            {c.kind === "link" ? (
-                              <button className="bug-link" onClick={() => onOpen(r.link)} title="Mở link">{r.link}</button>
-                            ) : (
-                              <textarea
-                                className="bug-cell"
-                                rows={1}
-                                spellCheck={false}
-                                aria-label={columnName(c, i)}
-                                value={cellValue(c, r)}
-                                onChange={(e) =>
-                                  // Cột một dòng: dán đoạn có xuống dòng vào thì nối lại bằng dấu cách.
-                                  onEdit(r.id, c.id, c.kind !== "long" ? e.target.value.replace(/\r?\n/g, " ") : e.target.value)
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && c.kind !== "long") e.preventDefault();
-                                }}
-                              />
-                            )}
-                          </td>
-                        ))}
-                        <td className="bug-col--tools">
-                          <div className="bug-tools">
-                            {r.copiedAt !== null && (
-                              <span className="bug-copied" title={`Copy lúc ${new Date(r.copiedAt).toLocaleString("vi-VN")}`}>✓ Đã copy</span>
-                            )}
-                            <button className="lib-ico" onClick={() => onCopy([r])} title="Copy dòng này" aria-label="Copy dòng này"><IcoCopy /></button>
-                            <button className="lib-ico lib-ico--danger" onClick={() => onDelete(r)} title="Xoá dòng này" aria-label="Xoá dòng này"><IcoTrash /></button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {shown.map((r) => {
+                      const { busy, review, error } = rewrite.job(r.id);
+                      const canRun = rewrite.canRun(r.values);
+                      const runAi = () => rewrite.run(r.id, r.values);
+                      return (
+                        <Fragment key={r.id}>
+                          <tr>
+                            {columns.map((c, i) => (
+                              <td key={c.id}>
+                                {c.kind === "link" ? (
+                                  <button className="bug-link" onClick={() => onOpen(r.link)} title="Mở link">{r.link}</button>
+                                ) : (
+                                  <textarea
+                                    className="bug-cell"
+                                    rows={1}
+                                    spellCheck={false}
+                                    aria-label={columnName(c, i)}
+                                    value={cellValue(c, r)}
+                                    onChange={(e) =>
+                                      // Cột một dòng: dán đoạn có xuống dòng vào thì nối lại bằng dấu cách.
+                                      onEdit(r.id, c.id, isMultiline(c) ? e.target.value : e.target.value.replace(/\r?\n/g, " "))
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" && !isMultiline(c)) e.preventDefault();
+                                    }}
+                                  />
+                                )}
+                              </td>
+                            ))}
+                            <td className="bug-col--tools">
+                              <div className="bug-tools">
+                                {r.copiedAt !== null && (
+                                  <span className="bug-copied" title={`Copy lúc ${new Date(r.copiedAt).toLocaleString("vi-VN")}`}>✓ Đã copy</span>
+                                )}
+                                {rewrite.available && (busy ? (
+                                  <button className="lib-ico" onClick={() => rewrite.cancel(r.id)} title="AI đang viết lại, bấm để huỷ" aria-label="Huỷ viết lại"><span className="ai-spin" aria-hidden /></button>
+                                ) : (
+                                  <button
+                                    className="lib-ico bug-ai-ico"
+                                    disabled={!canRun || review !== null}
+                                    onClick={runAi}
+                                    title={review ? "Chọn bản muốn dùng ở khung bên dưới" : canRun ? "Viết lại bằng AI. Bạn xem trước rồi mới thay" : `Hãy nhập ${rewrite.needs} trước`}
+                                    aria-label="Viết lại bằng AI"
+                                  >
+                                    AI
+                                  </button>
+                                ))}
+                                <button className="lib-ico" onClick={() => onCopy([r])} title="Copy dòng này" aria-label="Copy dòng này"><IcoCopy /></button>
+                                <button className="lib-ico lib-ico--danger" onClick={() => onDelete(r)} title="Xoá dòng này" aria-label="Xoá dòng này"><IcoTrash /></button>
+                              </div>
+                            </td>
+                          </tr>
+                          {(review || error) && (
+                            <tr className="bug-ai-row">
+                              <td colSpan={columns.length + 1}>
+                                <div className="bug-ai-panel">
+                                  {error && <p className="ai-note ai-note--error" role="alert">⚠ {error}</p>}
+                                  {review && (
+                                    <AiReview
+                                      columns={columns}
+                                      values={r.values}
+                                      review={review}
+                                      onChange={(next) => rewrite.setReview(r.id, next)}
+                                      onApply={(cells) => {
+                                        for (const [colId, value] of Object.entries(cells)) onEdit(r.id, colId, value);
+                                        rewrite.setReview(r.id, null);
+                                      }}
+                                      onAgain={runAi}
+                                      onClose={() => rewrite.setReview(r.id, null)}
+                                    />
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

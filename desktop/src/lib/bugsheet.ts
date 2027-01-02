@@ -29,8 +29,35 @@ export interface BugColumn {
 export const LAYOUT_MAX = 500; // khớp MAX_LAYOUT_CHARS trong worker/src/ai.ts
 export const BUG_LAYOUT = "1. [Bước 1] --> 2. [Bước 2] --> Lỗi: [Lỗi gặp phải] --> Cần fix: [Cần sửa gì]";
 
+/** Các mẫu chọn nhanh ở Cài đặt → Cột bug. */
+export const LAYOUT_TEMPLATES: { id: string; name: string; layout: string }[] = [
+  { id: "short", name: "Bước → lỗi → cần fix", layout: BUG_LAYOUT },
+  {
+    id: "full",
+    name: "Điều kiện, bước, kết quả",
+    layout: `Điều kiện: [Điều kiện ban đầu]
+
+Các bước thực hiện:
+1. [Bước 1]
+2. [Bước 2]
+
+Kết quả mong đợi:
+• [Kết quả đúng phải có]
+
+Kết quả thực tế:
+• [Kết quả sai đang gặp]`,
+  },
+];
+
+export const templateOf = (layout: string) => LAYOUT_TEMPLATES.find((t) => t.layout === layout.trim());
+
 export function usesAi(col: BugColumn): boolean {
   return col.ai && col.kind !== "link";
+}
+
+/** Ô được xuống dòng: kiểu "Nhiều dòng", hoặc cột kiểu khác nhưng AI đang trình bày theo khuôn nhiều dòng. */
+export function isMultiline(col: BugColumn): boolean {
+  return col.kind === "long" || (usesAi(col) && col.aiLayout.trim().includes("\n"));
 }
 
 export function usesFill(col: BugColumn): boolean {

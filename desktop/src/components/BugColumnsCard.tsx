@@ -1,11 +1,12 @@
 import { nanoid } from "nanoid";
-import { BUG_LAYOUT, columnName, LAYOUT_MAX, usesAi, usesFill, type BugColumn, type BugColumnKind } from "../lib/bugsheet";
+import { columnName, LAYOUT_MAX, LAYOUT_TEMPLATES, templateOf, usesAi, usesFill, type BugColumn, type BugColumnKind } from "../lib/bugsheet";
 
 interface Props {
   columns: BugColumn[];
   onChange: (next: BugColumn[]) => void;
-  /** Hai việc có thể làm khuất dữ liệu đã nhập → App hỏi lại trước khi làm. */
+  /** Ba việc có thể làm mất thứ đã nhập → App hỏi lại trước khi làm. */
   onRemove: (col: BugColumn) => void;
+  onUseLayout: (col: BugColumn, layout: string) => void;
   onReset: () => void;
 }
 
@@ -18,7 +19,7 @@ const TableIcon = (
   <svg {...S} width={20} height={20}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M9 4v16M15 4v16" /></svg>
 );
 
-export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) {
+export function BugColumnsCard({ columns, onChange, onRemove, onUseLayout, onReset }: Props) {
   function patch(id: string, change: Partial<BugColumn>) {
     onChange(columns.map((c) => (c.id === id ? { ...c, ...change } : c)));
   }
@@ -39,7 +40,7 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
             Lưu ảnh / video xong, app hiện form với đúng các cột này. Xếp thứ tự giống sheet của bạn thì
             copy một lần là dán khớp từng ô. Mỗi lần lưu mới, form trống lại từ đầu, trừ link và các cột có “Điền sẵn”. Kiểu “Tiêu đề” lấy tiêu
             đề bạn gõ cho ảnh / video, vào form vẫn sửa được.
-            Cột có AI “Viết lại” thì đặt được layout riêng: chữ trong [ ] là chỗ AI điền, phần còn lại giữ nguyên. Kết quả luôn viết thường, chỉ hoa chữ cái đầu mỗi phần.
+            Cột có AI “Viết lại” thì đặt được layout riêng, chọn mẫu có sẵn hoặc tự viết: chữ trong [ ] là chỗ AI điền, phần còn lại giữ nguyên. Kết quả luôn viết thường, chỉ hoa chữ cái đầu mỗi phần.
             “Điền khi trống” đề xuất một giá trị bạn từng nhập, không đặt tên mới.
           </p>
         </div>
@@ -130,7 +131,15 @@ export function BugColumnsCard({ columns, onChange, onRemove, onReset }: Props) 
                       value={c.aiLayout}
                       onChange={(e) => patch(c.id, { aiLayout: e.target.value })}
                     />
-                    {!c.aiLayout.trim() && <button onClick={() => patch(c.id, { aiLayout: BUG_LAYOUT })}>Dùng mẫu</button>}
+                    <select
+                      className="lib-select"
+                      aria-label={`Mẫu layout AI của cột ${name}`}
+                      value={templateOf(c.aiLayout)?.id ?? ""}
+                      onChange={(e) => onUseLayout(c, LAYOUT_TEMPLATES.find((t) => t.id === e.target.value)!.layout)}
+                    >
+                      <option value="" disabled>{c.aiLayout.trim() ? "Tự viết" : "Chọn mẫu"}</option>
+                      {LAYOUT_TEMPLATES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    </select>
                   </div>
                 )}
               </li>

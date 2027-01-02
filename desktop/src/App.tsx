@@ -69,7 +69,7 @@ import { save as saveDialog, open as openDialog } from "@tauri-apps/plugin-dialo
 import { ImagePreview } from "./components/ImagePreview";
 import { BugForm } from "./components/BugForm";
 import { BugsScreen } from "./screens/BugsScreen";
-import { useBugSheet, rowsToTsv, columnName, DEFAULT_BUG_COLUMNS, type BugColumn, type BugRow } from "./lib/bugsheet";
+import { useBugSheet, rowsToTsv, columnName, templateOf, DEFAULT_BUG_COLUMNS, type BugColumn, type BugRow } from "./lib/bugsheet";
 import { useAiPrefs, nearlyOut } from "./lib/ai";
 import "./App.css";
 
@@ -385,6 +385,7 @@ function App() {
   // AI viết lại + mức trần dùng chung
   const [aiPrefs, setAiPrefs] = useAiPrefs();
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
+  const aiOptions = aiPrefs.enabled ? { gemini: aiPrefs.gemini, fill: aiPrefs.fill, nearlyOut: aiUsage !== null && nearlyOut(aiUsage, aiPrefs) } : null;
   const [serverSettings, setServerSettings] = useState<ServerSettings | null>(null);
   const [serverSettingsLoading, setServerSettingsLoading] = useState(false);
   const [focusR2Limit, setFocusR2Limit] = useState(false);
@@ -1622,6 +1623,15 @@ function App() {
     bugs.setColumns((prev) => prev.filter((c) => c.id !== col.id));
   }
 
+  async function applyBugLayout(col: BugColumn, layout: string) {
+    if (col.aiLayout.trim() && !templateOf(col.aiLayout)) {
+      const name = columnName(col, bugs.columns.indexOf(col));
+      const ok = await askConfirm(`Thay layout bạn tự viết ở cột “${name}” bằng mẫu này?`, { confirmLabel: "Dùng mẫu", icon: "↺" });
+      if (!ok) return;
+    }
+    bugs.setColumns((prev) => prev.map((c) => (c.id === col.id ? { ...c, aiLayout: layout } : c)));
+  }
+
   async function resetBugColumns() {
     const ok = await askConfirm(
       `Đưa về ${DEFAULT_BUG_COLUMNS.length} cột mặc định (${DEFAULT_BUG_COLUMNS.map((c) => c.name).join(", ")})? Các cột bạn tự thêm sẽ bị bỏ.`,
@@ -2005,6 +2015,8 @@ function App() {
               onDelete={deleteBugRow}
               onOpen={(u) => openUrl(u)}
               onConfigure={() => openSettings(false, "bugs")}
+              ai={aiOptions}
+              onAiUsed={loadAiUsage}
             />
           )}
           {screen === "settings" && (
@@ -2022,6 +2034,7 @@ function App() {
               bugColumns={bugs.columns}
               onBugColumnsChange={bugs.setColumns}
               onRemoveBugColumn={removeBugColumn}
+              onUseBugLayout={applyBugLayout}
               onResetBugColumns={resetBugColumns}
               aiPrefs={aiPrefs}
               onAiPrefsChange={setAiPrefs}
@@ -2195,7 +2208,7 @@ function App() {
             onEdit={(colId, value) => bugs.editForm(resultId, link, colId, value)}
             onCopy={() => copyBugRows([bugs.formRow(resultId, link)])}
             onApply={(cells) => bugs.editFormCells(resultId, link, cells)}
-            ai={aiPrefs.enabled ? { gemini: aiPrefs.gemini, fill: aiPrefs.fill, nearlyOut: aiUsage !== null && nearlyOut(aiUsage, aiPrefs) } : null}
+            ai={aiOptions}
             onAiUsed={loadAiUsage}
           />
         )}

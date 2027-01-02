@@ -1930,6 +1930,7 @@ kbd {
 .lib-btn--primary:disabled { opacity: 0.5; cursor: not-allowed; }
 .bug-table-wrap {
   overflow-x: auto;
+  container-type: inline-size; /* để khung AI rộng theo phần nhìn thấy, không theo cả bảng */
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1984,6 +1985,15 @@ kbd {
 }
 .bug-link:hover { background: transparent; text-decoration: underline; }
 .bug-tools { display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+.bug-tools > * { flex: none; }
+.bug-ai-ico { font-size: 0.8rem; font-weight: 700; color: var(--primary); }
+.bug-ai-ico:hover { background: var(--primary-soft); color: var(--primary-hover); }
+.bug-ai-ico:disabled:hover { background: transparent; color: var(--primary); }
+/* Khung so sánh mở ngay dưới dòng vừa viết lại. Bảng nhiều cột phải cuộn ngang thì khung vẫn đứng yên */
+.bug-table .bug-ai-row td { padding: 0.1rem 0.6rem 0.6rem; border-top: none; }
+.bug-ai-panel { position: sticky; left: 0.6rem; width: calc(100cqi - 1.2rem); }
+.bug-ai-panel .ai-review { margin-top: 0; background: var(--surface); }
+.bug-ai-panel .ai-note--error { margin: 0 0 0.25rem; }
 .bug-copied { margin: 0 0.35rem; font-size: 0.78rem; font-weight: 600; color: #15803d; white-space: nowrap; }
 
 /* Cài đặt → cột bug */
@@ -2001,7 +2011,7 @@ kbd {
 .bugcol-layout { grid-column: 2 / -1; display: flex; align-items: flex-start; gap: 0.6rem; margin-bottom: 0.35rem; }
 .bugcol-layout label { flex: none; padding-top: 0.5rem; font-size: 0.78rem; font-weight: 600; color: var(--text-soft); }
 .bugcol-layout textarea { flex: 1; min-width: 0; min-height: 2.6rem; field-sizing: content; resize: none; }
-.bugcol-layout button { flex: none; }
+.bugcol-layout select { flex: none; width: 200px; }
 .bugcol-ai--none { padding-left: 0.7rem; font-size: 0.78rem; color: var(--text-soft); white-space: nowrap; cursor: default; }
 
 /* Cài đặt → AI và giới hạn */

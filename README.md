@@ -58,10 +58,12 @@ tải lên Cloudflare và nhận link chia sẻ ngay. Phiên bản hiện tại:
   (mặc định là *Menu*): mỗi giá trị vào đúng một cột
 - **Danh sách bug** (nút trên thanh bên) giữ mọi dòng đã nhập, sửa thẳng trong ô, lọc *Chưa copy /
   Hôm nay / Tất cả* và copy nhiều dòng một lần
+- Nút **AI** ở mỗi dòng (và **Viết lại bằng AI** trong form) viết lại các cột đang bật *Viết lại* ở
+  Cài đặt, theo layout của từng cột. Xem bản cũ và bản mới cạnh nhau rồi mới chọn thay
 - Cài đặt → **Cột bug để dán vào Excel**: thêm, xoá, đổi tên, đổi thứ tự cột; chọn kiểu một dòng /
   nhiều dòng / tiêu đề / link tự điền; đặt giá trị **Điền sẵn** (mặc định Tester = `Thien`).
   Kiểu *Tiêu đề* lấy tiêu đề đã gõ cho ảnh / video, vào form vẫn sửa được
-- Dữ liệu nằm trên máy đang dùng, không gửi lên server
+- Dữ liệu nằm trên máy đang dùng. Chỉ khi bấm nút AI, chữ của các cột đó (và giá trị cũ để điền ô trống) mới được gửi đi
 
 ## 4. Thư viện
 

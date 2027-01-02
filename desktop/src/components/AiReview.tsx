@@ -1,18 +1,7 @@
-import { useEffect, useRef } from "react";
-import { columnName, type BugColumn, type FillResult } from "../lib/bugsheet";
+import { useEffect, useId, useRef } from "react";
+import { columnName, isMultiline, type BugColumn } from "../lib/bugsheet";
 import { missingFacts, PROVIDER_NAME } from "../lib/ai";
-
-export interface Review {
-  provider: keyof typeof PROVIDER_NAME;
-  /** Nội dung lúc gửi đi, "" = ô trống được tự điền — để biết ô đã bị sửa thêm trong lúc chờ hay chưa. */
-  sent: Record<string, string>;
-  /** Bản AI viết, người dùng sửa thêm được. */
-  draft: Record<string, string>;
-  /** Cột nào sẽ được thay. */
-  picked: Record<string, boolean>;
-  /** Các ô đang trống được đề xuất giá trị, theo id cột. */
-  fills: Record<string, FillResult>;
-}
+import type { Review } from "../lib/useRewrite";
 
 interface Props {
   columns: BugColumn[];
@@ -26,11 +15,14 @@ interface Props {
 
 // Đối chiếu bản cũ và bản AI viết. Không ô nào của form bị đổi cho tới khi bấm "Dùng bản mới".
 export function AiReview({ columns, values, review, onChange, onApply, onAgain, onClose }: Props) {
+  const uid = useId(); // trong bảng có thể mở nhiều khung cùng lúc
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.scrollIntoView({ block: "nearest" });
-    // Đang gõ ở ô khác thì không giật con trỏ đi.
-    if (document.activeElement === document.body) ref.current?.focus({ preventScroll: true });
+    const at = document.activeElement;
+    // Trong bảng: đang gõ ở dòng khác thì không cuộn trang đi chỗ khác.
+    if (!at?.matches(".bug-table textarea, .bug-table input")) ref.current?.scrollIntoView({ block: "nearest" });
+    // Đang gõ ở ô khác thì không giật con trỏ đi. Nút vừa bấm bị khoá cũng coi như không đứng ở đâu.
+    if (at?.matches("body, :disabled")) ref.current?.focus({ preventScroll: true });
   }, []);
 
   const shown = columns.map((c, i) => ({ c, name: columnName(c, i) })).filter(({ c }) => c.id in review.sent);
@@ -81,12 +73,12 @@ export function AiReview({ columns, values, review, onChange, onApply, onAgain, 
                     />
                     {name}
                   </label>
-                  {c.kind === "long" ? (
+                  {isMultiline(c) ? (
                     <textarea className="bug-input ai-review-new" aria-label={`Giá trị điền vào cột ${name}`} spellCheck={false} value={draft} onChange={(e) => setDraft(e.target.value)} />
                   ) : (
                     <>
-                      <input className="bug-input" type="text" list={`ai-old-${c.id}`} aria-label={`Giá trị điền vào cột ${name}`} spellCheck={false} autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} />
-                      <datalist id={`ai-old-${c.id}`}>{options.map((o) => <option key={o} value={o} />)}</datalist>
+                      <input className="bug-input" type="text" list={`${uid}-old-${c.id}`} aria-label={`Giá trị điền vào cột ${name}`} spellCheck={false} autoComplete="off" value={draft} onChange={(e) => setDraft(e.target.value)} />
+                      <datalist id={`${uid}-old-${c.id}`}>{options.map((o) => <option key={o} value={o} />)}</datalist>
                     </>
                   )}
                   {stale ? <p className="ai-note ai-note--warn">⚠ Bạn vừa nhập ô này nên không bị thay</p>
@@ -103,7 +95,7 @@ export function AiReview({ columns, values, review, onChange, onApply, onAgain, 
       {shown.filter(({ c }) => !(c.id in review.fills)).map(({ c, name }) => {
         const stale = isStale(c.id);
         const lost = missingFacts(review.sent[c.id], review.draft[c.id]);
-        const draftId = `ai-draft-${c.id}`;
+        const draftId = `${uid}-draft-${c.id}`;
         return (
           <div key={c.id} className="ai-review-col">
             {many ? (
@@ -128,16 +120,16 @@ export function AiReview({ columns, values, review, onChange, onApply, onAgain, 
                 <label className="ai-review-label" htmlFor={draftId}>AI viết lại (sửa được trước khi dùng)</label>
                 <textarea
                   id={draftId}
-                  className={"bug-input ai-review-new" + (c.kind === "long" ? "" : " ai-review-new--line")}
+                  className={"bug-input ai-review-new" + (isMultiline(c) ? "" : " ai-review-new--line")}
                   rows={1}
                   spellCheck={false}
                   value={review.draft[c.id]}
                   onChange={(e) => {
-                    const v = c.kind === "long" ? e.target.value : e.target.value.replace(/\r?\n/g, " ");
+                    const v = isMultiline(c) ? e.target.value : e.target.value.replace(/\r?\n/g, " ");
                     onChange({ ...review, draft: { ...review.draft, [c.id]: v } });
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && c.kind !== "long") e.preventDefault();
+                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !isMultiline(c)) e.preventDefault();
                   }}
                 />
               </div>

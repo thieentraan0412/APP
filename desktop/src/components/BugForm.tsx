@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { columnName, fillFields, resolveFills, usesAi, type BugColumn, type BugRow } from "../lib/bugsheet";
-import { rewriteBug } from "../lib/api";
-import { AiReview, type Review } from "./AiReview";
+import { columnName, isMultiline, type BugColumn, type BugRow } from "../lib/bugsheet";
+import { useRewrite, type AiOptions } from "../lib/useRewrite";
+import { AiReview } from "./AiReview";
 
 interface Props {
   columns: BugColumn[];
@@ -16,7 +16,7 @@ interface Props {
   /** Đưa bản AI viết vào form (một hoặc nhiều cột cùng lúc). */
   onApply: (cells: Record<string, string>) => void;
   /** null = AI đang tắt trên máy này → không hiện nút. */
-  ai: { gemini: boolean; fill: boolean; nearlyOut: boolean } | null;
+  ai: AiOptions | null;
   /** Vừa gọi AI xong (được hay không) → số lượt đã dùng đổi. */
   onAiUsed: () => void;
 }
@@ -33,66 +33,15 @@ export function BugForm({ columns, values, rows, link, copied, onEdit, onCopy, o
   const pointerRef = useRef(false);
   const fits = (el: HTMLTextAreaElement) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1;
   function openField(c: BugColumn, el: HTMLTextAreaElement) {
-    if (openId !== c.id) setOpenId(c.kind === "long" || !fits(el) ? c.id : null);
+    if (openId !== c.id) setOpenId(isMultiline(c) || !fits(el) ? c.id : null);
   }
 
-  // AI viết lại: chờ → xem hai bản → chọn. Form không đổi chữ nào cho tới khi bấm "Dùng bản mới".
-  const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<Review | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const callRef = useRef<AbortController | null>(null);
-  useEffect(() => () => callRef.current?.abort(), []); // rời màn hình thì thôi chờ
-
-  const aiColumns = columns.filter(usesAi);
-  const filled = aiColumns.filter((c) => (values[c.id] ?? "").trim() !== "");
-
-  async function runAi() {
-    if (busy || !ai || filled.length === 0) return;
-    const sent = Object.fromEntries(filled.map((c) => [c.id, values[c.id].trim()]));
-    const blanks = ai.fill ? fillFields(columns, rows, values) : [];
-    const asked = blanks.filter((f) => f.values.length > 0);
-    const ctrl = new AbortController();
-    callRef.current = ctrl;
-    setBusy(true);
-    setReview(null);
-    setAiError(null);
-    try {
-      const r = await rewriteBug(
-        filled.map((c) => ({ id: c.id, text: sent[c.id], multiline: c.kind === "long", layout: c.aiLayout.trim() })),
-        asked.map((f) => ({ name: f.name, options: f.labels })),
-        ai.gemini,
-        ctrl.signal
-      );
-      if (ctrl.signal.aborted) return;
-      const picks = blanks.map((f) => {
-        const i = asked.indexOf(f);
-        return i < 0 ? null : f.values[r.picks?.[i] ?? -1] ?? null;
-      });
-      const fills = resolveFills(columns, rows, values, blanks, picks);
-      const ids = Object.keys(fills);
-      setReview({
-        provider: r.provider,
-        sent: { ...sent, ...Object.fromEntries(ids.map((id) => [id, ""])) },
-        draft: { ...r.results, ...Object.fromEntries(ids.map((id) => [id, fills[id].value])) },
-        picked: Object.fromEntries([...Object.keys(sent), ...ids].map((id) => [id, true])),
-        fills,
-      });
-    } catch (err) {
-      if (!ctrl.signal.aborted) setAiError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (callRef.current === ctrl) {
-        callRef.current = null;
-        setBusy(false);
-      }
-      if (!ctrl.signal.aborted) onAiUsed();
-    }
-  }
-
-  function cancelAi() {
-    callRef.current?.abort();
-    callRef.current = null;
-    setBusy(false);
-  }
+  // Form chỉ có một dòng bug nên dùng một khoá cố định.
+  const rewrite = useRewrite({ columns, rows, ai, onAiUsed });
+  const { busy, review, error: aiError } = rewrite.job("form");
+  const canRun = rewrite.canRun(values);
+  const runAi = () => rewrite.run("form", values);
+  const closeReview = () => rewrite.setReview("form", null);
 
   // Vào thẳng ô trống đầu tiên, bỏ qua các cột đã điền sẵn.
   useEffect(() => {
@@ -116,11 +65,11 @@ export function BugForm({ columns, values, rows, link, copied, onEdit, onCopy, o
         }
       }}
     >
-      <div className="bug-fields" style={{ "--n": columns.reduce((n, c) => n + (c.kind === "long" ? 2 : 1), 0) } as CSSProperties}>
+      <div className="bug-fields" style={{ "--n": columns.reduce((n, c) => n + (isMultiline(c) ? 2 : 1), 0) } as CSSProperties}>
         {columns.map((c, i) => {
           const id = `bug-field-${c.id}`;
           return (
-            <div key={c.id} className={"bug-field" + (c.kind === "long" ? " bug-field--long" : "") + (openId === c.id ? " bug-field--open" : "")}>
+            <div key={c.id} className={"bug-field" + (isMultiline(c) ? " bug-field--long" : "") + (openId === c.id ? " bug-field--open" : "")}>
               <label htmlFor={id}>{columnName(c, i)}</label>
               {c.kind === "link" ? (
                 <input id={id} className="bug-input" readOnly value={link} title="App tự điền link vừa lưu" />
@@ -134,11 +83,11 @@ export function BugForm({ columns, values, rows, link, copied, onEdit, onCopy, o
                   value={values[c.id] ?? ""}
                   onChange={(e) => {
                     // Cột một dòng: dán đoạn có xuống dòng vào thì nối lại bằng dấu cách.
-                    onEdit(c.id, c.kind === "long" ? e.target.value : e.target.value.replace(/\r?\n/g, " "));
+                    onEdit(c.id, isMultiline(c) ? e.target.value : e.target.value.replace(/\r?\n/g, " "));
                     if (openId !== c.id && !fits(e.target)) setOpenId(c.id);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && c.kind !== "long") e.preventDefault();
+                    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !isMultiline(c)) e.preventDefault();
                   }}
                   onPointerDown={() => { pointerRef.current = true; }}
                   onFocus={(e) => { if (!pointerRef.current) openField(c, e.currentTarget); }}
@@ -160,30 +109,28 @@ export function BugForm({ columns, values, rows, link, copied, onEdit, onCopy, o
           columns={columns}
           values={values}
           review={review}
-          onChange={setReview}
-          onApply={(cells) => { onApply(cells); setReview(null); }}
+          onChange={(next) => rewrite.setReview("form", next)}
+          onApply={(cells) => { onApply(cells); closeReview(); }}
           onAgain={runAi}
-          onClose={() => setReview(null)}
+          onClose={closeReview}
         />
       )}
       <div className="bug-form-foot">
         <span className="hint" role="status">
           {busy
             ? "AI đang viết lại… bạn vẫn gõ tiếp được"
-            : ai?.nearlyOut && aiColumns.length > 0
+            : ai?.nearlyOut && rewrite.available
               ? "Sắp hết lượt AI hôm nay"
               : "Tự lưu vào Danh sách bug khi bạn nhập"}
         </span>
-        {ai && aiColumns.length > 0 && !review && (busy ? (
-          <button className="bug-ai-btn" onClick={cancelAi}><span className="ai-spin" aria-hidden />Huỷ viết lại</button>
+        {rewrite.available && !review && (busy ? (
+          <button className="bug-ai-btn" onClick={() => rewrite.cancel("form")}><span className="ai-spin" aria-hidden />Huỷ viết lại</button>
         ) : (
           <button
             className="bug-ai-btn"
-            disabled={filled.length === 0}
+            disabled={!canRun}
             onClick={runAi}
-            title={filled.length === 0
-              ? `Hãy nhập ${aiColumns.map((c) => `“${columnName(c, columns.indexOf(c))}”`).join(" hoặc ")} trước`
-              : "Sửa cho gọn, đúng chính tả. Bạn xem trước rồi mới thay"}
+            title={canRun ? "Sửa cho gọn, đúng chính tả. Bạn xem trước rồi mới thay" : `Hãy nhập ${rewrite.needs} trước`}
           >
             Viết lại bằng AI
           </button>

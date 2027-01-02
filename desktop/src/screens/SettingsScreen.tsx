@@ -28,6 +28,7 @@ interface Props {
   bugColumns: BugColumn[];
   onBugColumnsChange: (next: BugColumn[]) => void;
   onRemoveBugColumn: (col: BugColumn) => void;
+  onUseBugLayout: (col: BugColumn, layout: string) => void;
   onResetBugColumns: () => void;
   aiPrefs: AiPrefs;
   onAiPrefsChange: (change: Partial<AiPrefs>) => void;
@@ -289,7 +290,7 @@ const DEFAULT_KEYS: Keys = {
   regionRecord: "Control+Shift+4",
 };
 
-export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, bugColumns, onBugColumnsChange, onRemoveBugColumn, onResetBugColumns, aiPrefs, onAiPrefsChange, aiUsage, serverSettings, serverSettingsLoading, onReloadServerSettings, onServerSettingsSaved, section, onSectionChange, focusR2Limit, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
+export function SettingsScreen({ capture, record, region, pause, regionRecord, onSave, imageQuality, videoQuality, onSaveQuality, captureSizes, bugColumns, onBugColumnsChange, onRemoveBugColumn, onUseBugLayout, onResetBugColumns, aiPrefs, onAiPrefsChange, aiUsage, serverSettings, serverSettingsLoading, onReloadServerSettings, onServerSettingsSaved, section, onSectionChange, focusR2Limit, onBack, onCheckUpdate, updateChecking, appVersion, userEmail, onLogout }: Props) {
   const [keys, setKeys] = useState<Keys>({ capture, record, region, pause, regionRecord });
   const [saving, setSaving] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
@@ -492,6 +493,7 @@ export function SettingsScreen({ capture, record, region, pause, regionRecord, o
           columns={bugColumns}
           onChange={onBugColumnsChange}
           onRemove={onRemoveBugColumn}
+          onUseLayout={onUseBugLayout}
           onReset={onResetBugColumns}
         />
 
